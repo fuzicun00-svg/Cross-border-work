@@ -135,19 +135,19 @@
                     <label class="field-label" for="category">Amazon 美国站类目</label>
                     <select id="category" name="category">
                       <option value="">选择一个大类</option>
-                      <option value="家居与厨房" data-node-id="1055398">家居与厨房</option>
-                      <option value="运动与户外" data-node-id="3375251">运动与户外</option>
-                      <option value="美容与个人护理" data-node-id="3760911">美容与个人护理</option>
-                      <option value="宠物用品" data-node-id="2619533011">宠物用品</option>
-                      <option value="工具与家居装修" data-node-id="228013">工具与家居装修</option>
-                      <option value="玩具与游戏" data-node-id="165793011">玩具与游戏</option>
+                      <option value="家居与厨房" data-node-id="home-garden">家居与厨房</option>
+                      <option value="运动与户外" data-node-id="sporting-goods">运动与户外</option>
+                      <option value="美容与个人护理" data-node-id="beauty">美容与个人护理</option>
+                      <option value="宠物用品" data-node-id="pet-supplies">宠物用品</option>
+                      <option value="工具与家居装修" data-node-id="hi">工具与家居装修</option>
+                      <option value="玩具与游戏" data-node-id="toys-and-games">玩具与游戏</option>
                       <option value="custom">自定义方向</option>
                     </select>
                     <div class="field-wrap custom-category-wrap is-hidden" id="custom-category-wrap">
                       <label class="field-label" for="custom-category">自定义类目名称</label>
                       <input id="custom-category" name="custom-category" type="text" placeholder="例如：便携榨汁杯" autocomplete="off" />
                     </div>
-                    <p class="field-hint">默认使用 Amazon US（Sorftime domain = 1）</p>
+                    <p class="field-hint">默认使用 Amazon US（Sorftime domain = 1）；大类使用 Sorftime 实际 NodeId</p>
                     <p class="field-error" data-error-for="category"></p>
                   </fieldset>
 
@@ -241,7 +241,7 @@
                     </div>
                     <div class="field-wrap">
                       <label class="field-label" for="source-endpoint">接口地址</label>
-                      <input id="source-endpoint" name="source-endpoint" type="url" placeholder="https://cli.sorftime.com/api/..." autocomplete="off" />
+                      <input id="source-endpoint" name="source-endpoint" type="url" value="https://cli.sorftime.com/api" placeholder="https://cli.sorftime.com/api 或 Sorftime 官网地址" autocomplete="off" />
                     </div>
                     <div class="field-wrap">
                       <label class="field-label" for="source-key">Account-SK <span class="optional-label">仅当前会话</span></label>
@@ -251,7 +251,7 @@
                       <button class="secondary-button" type="button" id="connect-source"><span aria-hidden="true">↗</span> 验证连接</button>
                       <button class="text-button" type="button" id="use-demo">查看演示数据</button>
                     </div>
-                    <p class="field-hint" id="source-hint">实时分析需要已验证的 Sorftime 接口；演示数据只用于检查界面。</p>
+                    <p class="field-hint" id="source-hint">可填写 Sorftime 官网或 API 地址；系统会自动改用官方 API 网关。演示数据只用于检查界面。</p>
                     <p class="field-error" data-error-for="source"></p>
                   </fieldset>
 

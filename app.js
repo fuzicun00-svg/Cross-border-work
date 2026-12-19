@@ -115,6 +115,10 @@ function selectedNodeId() {
   return option?.dataset.nodeId || "";
 }
 
+function selectedCategoryType() {
+  return categorySelect.value === "custom" ? "custom" : "amazon-category";
+}
+
 function validateInputs() {
   clearErrors();
   let valid = true;
@@ -164,7 +168,7 @@ function setSourceState(mode, text) {
     sourcePillDot.classList.add("pending");
     sourcePillStatus.textContent = "演示模式";
   } else {
-    sourceHint.textContent = "实时分析需要已验证的 Sorftime 接口；演示数据只用于检查界面。";
+    sourceHint.textContent = "可填写 Sorftime 官网或 API 地址；系统会自动改用官方 API 网关。";
     sourcePillDot.classList.add("pending");
     sourcePillStatus.textContent = "未连接";
   }
@@ -185,6 +189,7 @@ function setResultState(text, variant = "idle") {
 function collectInputs() {
   return {
     category: selectedCategory(),
+    categoryType: selectedCategoryType(),
     nodeId: selectedNodeId(),
     sellerType: selectedSeller(),
     budget: Number(budgetInput.value),
@@ -194,6 +199,47 @@ function collectInputs() {
     modelEndpoint: modelEndpointInput.value.trim(),
     sourceEndpoint: sourceEndpointInput.value.trim()
   };
+}
+
+async function postLocalJson(path, payload) {
+  let response;
+  try {
+    response = await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    });
+  } catch (error) {
+    throw new Error(`本地分析代理不可用：${error instanceof Error ? error.message : String(error)}`);
+  }
+
+  let body = {};
+  try {
+    body = await response.json();
+  } catch {
+    throw new Error(`本地分析代理返回了无法解析的响应（HTTP ${response.status}）。`);
+  }
+  if (!response.ok || body.ok === false) {
+    throw new Error(body.message || `分析代理返回 HTTP ${response.status}。`);
+  }
+  return body;
+}
+
+function parseDecisionJson(text) {
+  const raw = String(text || "")
+    .trim()
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```$/, "");
+  try {
+    return JSON.parse(raw);
+  } catch {
+    const start = raw.indexOf("{");
+    const end = raw.lastIndexOf("}");
+    if (start >= 0 && end > start) {
+      return JSON.parse(raw.slice(start, end + 1));
+    }
+    throw new Error("AI 返回内容不是可验证的 JSON 决策，已停止生成结论。");
+  }
 }
 
 function updateProgress(index) {
@@ -257,6 +303,7 @@ function updateResult(result, isDemo) {
   state.result = result;
   demoBanner.classList.toggle("is-hidden", !isDemo);
   const noGo = result.decision !== "GO";
+  const canConfirm = !isDemo && !noGo;
   setResultState(noGo ? "NO-GO" : "已生成", noGo ? "no-go" : "ready");
   document.querySelector("#decision-value").textContent = result.decision;
   document.querySelector("#decision-value").classList.toggle("is-no-go", noGo);
@@ -285,9 +332,17 @@ function updateResult(result, isDemo) {
   renderScoreMatrix(result.scores);
   renderRisks(result.risks);
   setActiveTab("evidence");
-  confirmButton.disabled = isDemo;
-  confirmButton.title = isDemo ? "演示数据不能确认进入下一步，请连接实时数据后重新分析" : "";
-  confirmButton.innerHTML = isDemo ? '<span aria-hidden="true">⌁</span> 实时数据后可确认' : '<span aria-hidden="true">✓</span> 确认第 01 步结果';
+  confirmButton.disabled = !canConfirm;
+  confirmButton.title = isDemo
+    ? "演示数据不能确认进入下一步，请连接实时数据后重新分析"
+    : noGo
+      ? "当前结论为 NO-GO，不能确认进入下一步"
+      : "";
+  confirmButton.innerHTML = isDemo
+    ? '<span aria-hidden="true">⌁</span> 实时数据后可确认'
+    : noGo
+      ? '<span aria-hidden="true">⌁</span> NO-GO 不可确认'
+      : '<span aria-hidden="true">✓</span> 确认第 01 步结果';
   setView("result");
 }
 
@@ -329,14 +384,30 @@ function normalizeProduct(product) {
     asin: product.ASIN ?? product.Asin ?? product.asin,
     title: product.Title ?? product.title,
     brand: product.Brand ?? product.brand,
-    seller: product.BuyboxSeller ?? product.StoreName ?? product.seller,
+    seller: product.BuyboxSeller ?? product.buyboxSeller ?? product.StoreName ?? product.storeName ?? product.seller,
     updated: product.UpdateDate ?? product.updateDate,
-    sales: product.ListingSalesVolumeOfMonth ?? product.ListingSaleCount ?? product.monthlySales,
-    price: product.SalesPrice != null ? Number(product.SalesPrice) / 100 : product.price,
+    sales:
+      product.ListingSalesVolumeOfMonth ??
+      product.listingSalesVolumeOfMonth ??
+      product.ListingSaleCount ??
+      product.monthlySales,
+    price:
+      product.SalesPrice != null
+        ? Number(product.SalesPrice) / 100
+        : product.salesPrice != null
+          ? Number(product.salesPrice) / 100
+          : product.Price != null
+            ? Number(product.Price) / 100
+            : product.price,
     margin: product.ProfitRate ?? product.profitRate,
-    reviews: product.RatingsCount ?? product.Ratings ?? product.ratingsCount,
-    rating: product.Ratings ?? product.rating,
-    profit: product.Profit != null ? Number(product.Profit) / 100 : product.profit
+    reviews: product.RatingsCount ?? product.ReviewsCount ?? product.ratingsCount ?? product.reviewsCount,
+    rating: product.Ratings ?? product.ratings,
+    profit:
+      product.Profit != null
+        ? Number(product.Profit) / 100
+        : product.profit != null
+          ? Number(product.profit) / 100
+          : undefined
   };
 }
 
@@ -376,42 +447,95 @@ function normalizeRisks(risks) {
     .filter((risk) => risk.title || risk.detail);
 }
 
+function buildRuleBasedJudgment(inputs, candidate, products) {
+  const sales = Number(candidate.sales);
+  const price = Number(candidate.price);
+  const margin = Number(candidate.margin);
+  const budget = Number(inputs.budget);
+  const hasSales = Number.isFinite(sales) && sales >= 0;
+  const hasPrice = Number.isFinite(price) && price > 0;
+  const hasMargin = Number.isFinite(margin);
+  const hasBudget = Number.isFinite(budget) && budget > 0;
+  const budgetComparable = hasBudget && inputs.currency === "USD";
+  const evidence = [];
+
+  if (hasSales) evidence.push(`候选月销量 ${formatNumber(sales)}，来自 Sorftime 返回字段。`);
+  if (hasPrice) evidence.push(`候选售价 $${price.toFixed(2)}，来自 Sorftime 返回字段。`);
+  if (hasMargin) evidence.push(`候选利润率 ${margin.toFixed(1)}%，来自 Sorftime 返回字段。`);
+
+  const score = (value, fallback = null) => (Number.isFinite(value) ? Math.max(0, Math.min(5, value)) : fallback);
+  const marketScore = hasSales ? score(Math.min(5, Math.log10(sales + 1) / 1.25), 0) : null;
+  const marginScore = hasMargin ? score(margin / 10, 0) : null;
+  const budgetScore = hasPrice && budgetComparable ? score(Math.min(5, budget / Math.max(price * 50, 1) * 2), 0) : null;
+  const enoughEvidence = Boolean(candidate.asin && hasSales && hasPrice && budgetComparable);
+  const decision = enoughEvidence && (hasMargin ? margin >= 10 : true) ? "GO" : "NO-GO";
+
+  return {
+    decision,
+    confidence: enoughEvidence ? 52 : 0,
+    summary: enoughEvidence
+      ? `已基于 Sorftime 的 ${products.length} 条产品记录形成规则初筛。该结论仍需 AI 复核和后续流程确认。`
+      : "Sorftime 数据缺少形成可靠结论所需的关键字段，已停止生成经营建议。",
+    market: evidence[0] || "缺少月销量字段，无法判断市场容量。",
+    marketValue: hasSales ? `${formatNumber(sales)} / 月` : "不可用",
+    competition: products.length ? `本次 Sorftime 返回 ${products.length} 条候选记录，已按可用指标筛选。` : "没有可比较的候选记录。",
+    competitionValue: products.length ? `${products.length} 条` : "不可用",
+    budget: hasPrice && budgetComparable
+      ? `按售价与预算做初筛，预算约可覆盖 ${Math.floor(budget / price)} 件候选产品成本单位。`
+      : hasPrice && hasBudget
+        ? "当前预算使用非 USD 币种，未使用未经验证的汇率换算，资金匹配暂不可用。"
+        : "缺少售价或预算字段，无法判断资金匹配。",
+    budgetValue: budgetScore == null ? "不可用" : budgetScore >= 2 ? "初步匹配" : "偏紧",
+    scores: {
+      ...(marketScore == null ? {} : { market: marketScore }),
+      ...(marginScore == null ? {} : { margin: marginScore }),
+      ...(budgetScore == null ? {} : { growth: budgetScore }),
+    },
+    risks: [
+      ...(hasMargin ? [] : [{ level: "H", title: "利润率未返回", detail: "未使用估算利润率，必须在后续流程补充成本数据。" }]),
+      ...(hasPrice ? [] : [{ level: "H", title: "售价未返回", detail: "无法完成预算匹配与利润边界判断。" }]),
+      { level: "M", title: "AI 复核尚未完成", detail: "规则初筛不能替代模型判断，当前结果不可确认进入下一步。" }
+    ].slice(0, 3)
+  };
+}
+
 async function runLiveAnalysis(inputs) {
-  const response = await fetch(inputs.sourceEndpoint, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      ...(sourceKeyInput.value.trim() ? { Authorization: `Bearer ${sourceKeyInput.value.trim()}` } : {})
-    },
-    body: JSON.stringify({
-      endpoint: "CategoryRequest",
-      domain: 1,
-      params: { NodeId: inputs.nodeId || inputs.category },
-      inputs
-    })
+  const sourcePayload = await postLocalJson("/api/sorftime/category", {
+    endpoint: inputs.sourceEndpoint,
+    accountSK: sourceKeyInput.value.trim(),
+    category: inputs.category,
+    categoryType: inputs.categoryType,
+    nodeId: inputs.nodeId
   });
-  if (!response.ok) {
-    throw new Error(`Sorftime 接口返回 HTTP ${response.status}。`);
-  }
-  const payload = await response.json();
-  const code = Number(extractCode(payload));
+  const code = Number(extractCode(sourcePayload));
   if (code !== 0) {
-    throw new Error(payload?.Message || payload?.message || `Sorftime 返回 Code=${code}。`);
+    throw new Error(sourcePayload?.Message || sourcePayload?.message || `Sorftime 返回 Code=${code}。`);
   }
-  const products = findProducts(extractData(payload));
+  const products = findProducts(extractData(sourcePayload));
   const candidate = chooseCandidate(products);
+  const baseJudgment = buildRuleBasedJudgment(inputs, candidate, products);
   if (!inputs.modelEndpoint || !modelKeyInput.value.trim()) {
-    throw new Error("AI 模型配置缺少 API 地址或 API Key，无法生成可追溯决策。");
+    return {
+      ...candidate,
+      ...baseJudgment,
+      decision: "NO-GO",
+      confidence: 0,
+      summary: "已取得 Sorftime 候选数据，但 AI 模型配置不完整，当前只能展示规则初筛，不能确认进入下一步。",
+      risks: [
+        { level: "H", title: "AI 模型配置不完整", detail: "请填写 API 地址和 API Key 后重新分析。" },
+        ...baseJudgment.risks
+      ].slice(0, 3),
+      provenance: "数据来源：Sorftime · Amazon US · 规则初筛 · AI 未调用"
+    };
   }
-  const modelResponse = await fetch(inputs.modelEndpoint, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${modelKeyInput.value.trim()}`
-    },
-    body: JSON.stringify({
+  let judgment;
+  let modelFailure = "";
+  try {
+    const modelResponse = await postLocalJson("/api/model", {
+      endpoint: inputs.modelEndpoint,
+      apiKey: modelKeyInput.value.trim(),
+      provider: inputs.provider,
       model: inputs.model,
-      temperature: 0.1,
       messages: [
         {
           role: "system",
@@ -419,23 +543,25 @@ async function runLiveAnalysis(inputs) {
         },
         {
           role: "user",
-          content: JSON.stringify({ inputs, candidate, source: payload })
+          content: JSON.stringify({ inputs, candidate, source: sourcePayload })
         }
       ]
-    })
-  });
-  if (!modelResponse.ok) {
-    throw new Error(`AI 模型接口返回 HTTP ${modelResponse.status}。`);
+    });
+    judgment = parseDecisionJson(modelResponse.text);
+  } catch (error) {
+    modelFailure = error instanceof Error ? error.message : String(error);
+    judgment = {
+      ...baseJudgment,
+      decision: "NO-GO",
+      confidence: 0,
+      summary: `Sorftime 候选数据已取得，但 AI 模型调用未完成：${modelFailure}`,
+      risks: [
+        { level: "H", title: "AI 模型调用失败", detail: modelFailure },
+        ...baseJudgment.risks
+      ].slice(0, 3)
+    };
   }
-  const modelPayload = await modelResponse.json();
-  const text = modelPayload?.choices?.[0]?.message?.content || modelPayload?.output_text || "";
-  let judgment;
-  try {
-    judgment = JSON.parse(text);
-  } catch {
-    throw new Error("AI 返回内容不是可验证的 JSON 决策，已停止生成结论。");
-  }
-  const decision = judgment.decision === "GO" ? "GO" : "NO-GO";
+  const decision = modelFailure ? "NO-GO" : judgment.decision === "GO" ? "GO" : "NO-GO";
   return {
     ...candidate,
     ...judgment,
@@ -443,7 +569,9 @@ async function runLiveAnalysis(inputs) {
     confidence: Number(judgment.confidence) || 0,
     scores: normalizeScores(judgment.scores),
     risks: normalizeRisks(judgment.risks),
-    provenance: "数据来源：Sorftime · Amazon US · AI API"
+    provenance: modelFailure
+      ? "数据来源：Sorftime · Amazon US · 规则初筛 · AI 调用失败"
+      : "数据来源：Sorftime · Amazon US · AI API"
   };
 }
 
@@ -586,14 +714,31 @@ document.querySelector("#save-model").addEventListener("click", () => {
   setModelState(true, `${modelInput.value.trim()} 已保存`);
 });
 
-document.querySelector("#connect-source").addEventListener("click", () => {
-  if (!sourceEndpointInput.value.trim()) {
-    setError("source", "请填写 Sorftime 接口地址。");
+document.querySelector("#connect-source").addEventListener("click", async () => {
+  const endpoint = sourceEndpointInput.value.trim();
+  const accountSK = sourceKeyInput.value.trim();
+  if (!endpoint || !accountSK) {
+    setError("source", "需要填写 Sorftime 地址和 Account-SK。");
     setSourceState("unconfigured", "待补全");
     return;
   }
+
+  const connectButton = document.querySelector("#connect-source");
+  connectButton.disabled = true;
+  connectButton.innerHTML = '<span aria-hidden="true">…</span> 验证中';
   setError("source", "");
-  setSourceState("live", "已配置");
+  try {
+    const result = await postLocalJson("/api/sorftime/health", { endpoint, accountSK });
+    const credits = result.credits == null ? "" : ` · 余额 ${formatNumber(result.credits)}`;
+    setSourceState("live", `已验证${credits}`);
+    sourceHint.textContent = "Sorftime 认证成功；分析时会调用 Amazon US 的 CategoryRequest 或自定义方向搜索。";
+  } catch (error) {
+    setSourceState("unconfigured", "验证失败");
+    setError("source", error.message);
+  } finally {
+    connectButton.disabled = false;
+    connectButton.innerHTML = '<span aria-hidden="true">↗</span> 验证连接';
+  }
 });
 
 document.querySelector("#use-demo").addEventListener("click", () => {
