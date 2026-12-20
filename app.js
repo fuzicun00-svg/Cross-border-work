@@ -10,6 +10,8 @@ const modelEndpointInput = document.querySelector("#model-endpoint");
 const modelKeyInput = document.querySelector("#model-key");
 const sourceEndpointInput = document.querySelector("#source-endpoint");
 const sourceKeyInput = document.querySelector("#source-key");
+const sourceSection = document.querySelector(".source-section");
+const connectButton = document.querySelector("#connect-source");
 const modelState = document.querySelector("#model-state");
 const sourceState = document.querySelector("#source-state");
 const sourceHint = document.querySelector("#source-hint");
@@ -44,6 +46,7 @@ const progressSteps = [
 const state = {
   modelConfigured: false,
   sourceMode: "unconfigured",
+  sourceCheck: 0,
   result: null,
   confirmed: false,
   activeTab: "evidence",
@@ -120,6 +123,7 @@ function selectedCategoryType() {
 }
 
 function validateInputs() {
+  const sourceError = document.querySelector('[data-error-for="source"]').textContent;
   clearErrors();
   let valid = true;
   const category = selectedCategory();
@@ -142,8 +146,8 @@ function validateInputs() {
     setError("model", "请先保存 AI 模型配置。");
     valid = false;
   }
-  if (state.sourceMode === "unconfigured") {
-    setError("source", "请验证 Sorftime 数据源，或选择演示数据查看界面。");
+  if (!["live", "demo"].includes(state.sourceMode)) {
+    setError("source", sourceError || "请先验证 Sorftime 数据源。");
     valid = false;
   }
   return valid;
@@ -154,24 +158,34 @@ function setModelState(ready, text) {
   modelState.innerHTML = `<span class="state-dot${ready ? " is-ready" : ""}"></span> ${text}`;
 }
 
-function setSourceState(mode, text) {
+function setSourceState(mode, text, hint = "") {
+  state.sourceCheck++;
   state.sourceMode = mode;
   const ready = mode === "live";
   const demo = mode === "demo";
-  sourceState.innerHTML = `<span class="state-dot${ready || demo ? " is-ready" : " pending"}"></span> ${text}`;
-  if (ready) {
-    sourceHint.textContent = "已记录接口配置，开始分析时会验证 Sorftime 返回的 Code/Data 结构。";
-    sourcePillDot.classList.remove("pending");
-    sourcePillStatus.textContent = "已配置";
-  } else if (demo) {
-    sourceHint.textContent = "演示数据只用于检查界面和交互，不代表真实市场判断。";
-    sourcePillDot.classList.add("pending");
-    sourcePillStatus.textContent = "演示模式";
-  } else {
-    sourceHint.textContent = "可填写 Sorftime 官网或 API 地址；系统会自动改用官方 API 网关。";
-    sourcePillDot.classList.add("pending");
-    sourcePillStatus.textContent = "未连接";
-  }
+  const checking = mode === "checking";
+  const dot = sourceState.querySelector(".state-dot");
+  dot.className = `state-dot ${ready ? "is-ready" : "pending"}`;
+  sourceState.replaceChildren(dot, ` ${text}`);
+  sourcePillDot.classList.toggle("pending", !ready);
+  sourcePillStatus.textContent = mode === "unconfigured" ? "未连接" : text;
+  sourceHint.textContent = hint || (demo
+    ? "演示数据只用于检查界面和交互，不代表真实市场判断。"
+    : "使用 Sorftime API/CLI 服务的 Account-SK。");
+  connectButton.disabled = checking;
+  connectButton.innerHTML = checking
+    ? '<span aria-hidden="true">…</span> 验证中'
+    : '<span aria-hidden="true">↗</span> 验证连接';
+  runButton.disabled = checking || mode === "blocked" || sourceSection.disabled;
+  if (!ready) confirmButton.disabled = true;
+  setError("source", "");
+}
+
+function showSourceFailure(error) {
+  const blocked = ["quota", "permission"].includes(error.reason);
+  const labels = { quota: "额度受限", permission: "权限受限", auth: "认证失败", network: "网络异常" };
+  setSourceState(blocked ? "blocked" : "unconfigured", labels[error.reason] || "验证失败");
+  setError("source", error.message);
 }
 
 function setView(view) {
@@ -209,8 +223,8 @@ async function postLocalJson(path, payload) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload)
     });
-  } catch (error) {
-    throw new Error(`本地分析代理不可用：${error instanceof Error ? error.message : String(error)}`);
+  } catch {
+    throw new Error("无法连接本地分析服务。请确认 npm run dev 仍在运行，然后刷新页面。");
   }
 
   let body = {};
@@ -220,7 +234,9 @@ async function postLocalJson(path, payload) {
     throw new Error(`本地分析代理返回了无法解析的响应（HTTP ${response.status}）。`);
   }
   if (!response.ok || body.ok === false) {
-    throw new Error(body.message || `分析代理返回 HTTP ${response.status}。`);
+    const error = new Error(body.message || `分析代理返回 HTTP ${response.status}。`);
+    error.reason = body.reason;
+    throw error;
   }
   return body;
 }
@@ -610,6 +626,7 @@ function showLiveError(error) {
 }
 
 async function startAnalysis() {
+  if (runButton.disabled) return;
   if (!validateInputs()) {
     const firstError = document.querySelector(".field-error:not(:empty)");
     firstError?.previousElementSibling?.focus?.();
@@ -617,6 +634,8 @@ async function startAnalysis() {
   }
 
   state.confirmed = false;
+  sourceSection.disabled = true;
+  resetButton.disabled = true;
   runButton.disabled = true;
   setResultState("分析中", "running");
   setView("progress");
@@ -630,17 +649,18 @@ async function startAnalysis() {
 
   try {
     const inputs = collectInputs();
-    const result = state.sourceMode === "demo" ? await runDemoAnalysis(inputs) : await runLiveAnalysis(inputs);
-    window.clearInterval(state.progressTimer);
+    const isDemo = state.sourceMode === "demo";
+    const result = isDemo ? await runDemoAnalysis(inputs) : await runLiveAnalysis(inputs);
     updateProgress(3);
-    window.setTimeout(() => {
-      updateResult(result, state.sourceMode === "demo");
-      runButton.disabled = false;
-    }, 350);
+    updateResult(result, isDemo);
   } catch (error) {
-    window.clearInterval(state.progressTimer);
-    runButton.disabled = false;
+    if (error.reason && error.reason !== "data" && error.reason !== "rate") showSourceFailure(error);
     showLiveError(error);
+  } finally {
+    window.clearInterval(state.progressTimer);
+    sourceSection.disabled = false;
+    resetButton.disabled = false;
+    runButton.disabled = state.sourceMode === "blocked";
   }
 }
 
@@ -678,7 +698,7 @@ function resetSession() {
 }
 
 function confirmResult() {
-  if (!state.result || state.sourceMode === "demo" || state.result.decision !== "GO") return;
+  if (!state.result || state.sourceMode !== "live" || state.result.decision !== "GO") return;
   state.confirmed = true;
   setView("confirmed");
   setResultState("已确认", "ready");
@@ -714,30 +734,37 @@ document.querySelector("#save-model").addEventListener("click", () => {
   setModelState(true, `${modelInput.value.trim()} 已保存`);
 });
 
-document.querySelector("#connect-source").addEventListener("click", async () => {
+for (const input of [sourceEndpointInput, sourceKeyInput]) {
+  input.addEventListener("input", () => setSourceState("unconfigured", "待验证"));
+}
+
+connectButton.addEventListener("click", async () => {
   const endpoint = sourceEndpointInput.value.trim();
   const accountSK = sourceKeyInput.value.trim();
   if (!endpoint || !accountSK) {
-    setError("source", "需要填写 Sorftime 地址和 Account-SK。");
     setSourceState("unconfigured", "待补全");
+    setError("source", "需要填写 Sorftime 地址和 Account-SK。");
     return;
   }
 
-  const connectButton = document.querySelector("#connect-source");
-  connectButton.disabled = true;
-  connectButton.innerHTML = '<span aria-hidden="true">…</span> 验证中';
-  setError("source", "");
+  setSourceState("checking", "验证中", "正在核对 Sorftime 账号和可用积分。");
+  const check = state.sourceCheck;
   try {
     const result = await postLocalJson("/api/sorftime/health", { endpoint, accountSK });
-    const credits = result.credits == null ? "" : ` · 余额 ${formatNumber(result.credits)}`;
-    setSourceState("live", `已验证${credits}`);
-    sourceHint.textContent = "Sorftime 认证成功；分析时会调用 Amazon US 的 CategoryRequest 或自定义方向搜索。";
+    // A late response must not validate a different key or replace demo mode.
+    if (check !== state.sourceCheck) return;
+    if (result.ok !== true || result.code !== 0 || !Number.isSafeInteger(result.credits)) {
+      throw new Error("本地服务未返回有效的 Sorftime 验证结果，请重启服务后再试。");
+    }
+    const balance = `账号认证成功，积分余额 ${formatNumber(result.credits)}。`;
+    if (result.quotaOk === false || result.credits <= 0) {
+      setSourceState("blocked", "已连接 · 额度不足", balance);
+      setError("source", "暂时无法查询商品。请在 Sorftime 后台核对 API/CLI 额度，恢复后重新验证。");
+    } else {
+      setSourceState("live", "已连接", balance);
+    }
   } catch (error) {
-    setSourceState("unconfigured", "验证失败");
-    setError("source", error.message);
-  } finally {
-    connectButton.disabled = false;
-    connectButton.innerHTML = '<span aria-hidden="true">↗</span> 验证连接';
+    if (check === state.sourceCheck) showSourceFailure(error);
   }
 });
 

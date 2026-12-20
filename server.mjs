@@ -92,70 +92,108 @@ function decodeSorftimeResponse(text) {
   return decodedJson || text;
 }
 
+class SorftimeError extends Error {
+  constructor(reason, message) {
+    super(message);
+    this.reason = reason;
+  }
+}
+
 function normalizeSorftimeUrl(input, endpointName) {
   let url;
   try {
     url = new URL(String(input || defaultSorftimeEndpoint).trim() || defaultSorftimeEndpoint);
   } catch {
-    throw new Error("Sorftime 地址不是有效的 URL。");
+    throw new SorftimeError("config", `Sorftime 地址无效，请使用 ${defaultSorftimeEndpoint}。`);
   }
 
-  const host = url.hostname.toLowerCase();
-  const pathName = url.pathname.replace(/\/+$/, "");
-  const isSorftimeHome = host === "sorftime.com" || host === "www.sorftime.com";
-  const isApiRoot = pathName === "" || pathName.toLowerCase() === "/api";
-
-  if (isSorftimeHome || isApiRoot) {
-    url = new URL(defaultSorftimeEndpoint);
+  // The caller chooses the operation. Never send Account-SK to an arbitrary path or host.
+  const hosts = ["cli.sorftime.com", "sorftime.com", "www.sorftime.com", "open.sorftime.com", "open-intl.sorftime.com"];
+  if (!hosts.includes(url.hostname) || url.protocol !== "https:" || url.port || url.username || url.password) {
+    throw new SorftimeError("config", `仅支持 Sorftime 官方 HTTPS 地址，请使用 ${defaultSorftimeEndpoint}。`);
   }
+  return new URL(`${defaultSorftimeEndpoint}/${endpointName}?domain=1`);
+}
 
-  if (url.pathname.replace(/\/+$/, "").toLowerCase() === "/api") {
-    url.pathname = `/api/${endpointName}`;
-  } else if (url.pathname === "/" || !url.pathname) {
-    url.pathname = `/api/${endpointName}`;
+function sorftimeNetworkError(error) {
+  const cause = error?.cause ?? error;
+  const code = cause?.code || cause?.errors?.[0]?.code;
+  let detail = "网络连接中断，请检查本机后端能否访问 cli.sorftime.com:443。";
+  if (code === "EACCES" || code === "EPERM") {
+    detail = "系统禁止本地服务联网。请在允许访问外网的终端中重启 npm run dev。";
+  } else if (code === "ENOTFOUND" || code === "EAI_AGAIN") {
+    detail = "无法解析 cli.sorftime.com，请检查 DNS 设置。";
+  } else if (error?.name === "TimeoutError" || code === "ETIMEDOUT" || code === "UND_ERR_CONNECT_TIMEOUT") {
+    detail = "连接超时，请检查本地服务的网络或代理设置后重试。";
+  } else if (/CERT|TLS|SSL|UNABLE_TO_VERIFY/.test(code)) {
+    detail = "HTTPS 证书验证失败，请检查系统时间、代理和受信任证书。";
   }
+  return new SorftimeError("network", `无法连接 Sorftime API：${detail}`);
+}
 
-  url.searchParams.set("domain", "1");
-  return url;
+function sorftimeNumber(value) {
+  if (typeof value === "string" && /^-?\d+$/.test(value.trim())) value = Number(value);
+  return Number.isSafeInteger(value) ? value : null;
+}
+
+function checkSorftimeResponse(status, payload, endpointName) {
+  const code = sorftimeNumber(payload?.Code ?? payload?.code);
+  const message = payload?.Message ?? payload?.message;
+  if (status === 401) {
+    throw new SorftimeError("auth", "Sorftime 认证失败（HTTP 401）。请核对 API/CLI 服务的 Account-SK，不要使用 MCP 密钥。");
+  }
+  if (status === 403 || [400, 401, 402].includes(code)) {
+    throw new SorftimeError("permission", `Sorftime 拒绝访问 ${endpointName}（${status === 403 ? "HTTP 403" : `Code=${code}`}）。请核对接口权限和 IP 白名单。`);
+  }
+  if ([4, 694].includes(code) || /insufficient (request quota|credit)/i.test(message)) {
+    throw new SorftimeError("quota", `Sorftime 额度不足或未开通 ${endpointName}（${code == null ? `HTTP ${status}` : `Code=${code}`}）。请核对 API/CLI 积分与接口权限后重新验证。`);
+  }
+  if (status === 429 || code === 501) {
+    throw new SorftimeError("rate", "Sorftime 请求过于频繁，请稍后重试。");
+  }
+  if (status < 200 || status >= 300) {
+    throw new SorftimeError("upstream", `Sorftime 网关返回 HTTP ${status}，请检查服务状态后重试。`);
+  }
+  if (code == null) {
+    throw new SorftimeError("invalid", "Sorftime 未返回有效的接口状态码，请检查网络代理或网关响应。");
+  }
+  if (code === 11) {
+    throw new SorftimeError("data", "Sorftime 未找到对应商品（Code=11），请更换类目或搜索词。");
+  }
+  if (code !== 0) {
+    throw new SorftimeError("upstream", `Sorftime ${endpointName} 请求失败（Code=${code}）。`);
+  }
 }
 
 async function callSorftime({ endpoint, accountSK, endpointName, params }) {
-  if (!String(accountSK || "").trim()) {
-    throw new Error("缺少 Sorftime Account-SK。");
+  const key = String(accountSK || "").trim();
+  if (!/^[!-~]+$/.test(key)) {
+    throw new SorftimeError("config", "请填写有效的 Sorftime Account-SK，不能包含空格或换行。");
   }
 
   const url = normalizeSorftimeUrl(endpoint, endpointName);
   let response;
+  let text;
   try {
     response = await fetch(url, {
       method: "POST",
+      redirect: "manual",
       headers: {
         "Content-Type": "application/json",
-        Authorization: `BasicAuth ${String(accountSK).trim()}`,
+        Authorization: `BasicAuth ${key}`,
         Browser: "Cli"
       },
       body: JSON.stringify(params),
       signal: AbortSignal.timeout(45_000)
     });
+    text = await response.text();
   } catch (error) {
-    throw new Error(`无法连接 Sorftime API：${error instanceof Error ? error.message : String(error)}`);
+    throw sorftimeNetworkError(error);
   }
 
-  const text = await response.text();
   const payload = decodeSorftimeResponse(text);
-  if (!response.ok) {
-    const message = payload?.Message || payload?.message || text.slice(0, 180);
-    throw new Error(`Sorftime API HTTP ${response.status}：${message}`);
-  }
+  checkSorftimeResponse(response.status, payload, endpointName);
   return payload;
-}
-
-function sorftimeCode(payload) {
-  return Number(payload?.Code ?? payload?.code ?? 0);
-}
-
-function sorftimeMessage(payload) {
-  return payload?.Message || payload?.message || `Sorftime 返回 Code=${sorftimeCode(payload)}。`;
 }
 
 function normalizeModelUrl(input, provider, model) {
@@ -274,13 +312,16 @@ async function handleApi(request, response) {
       endpointName: "CoinQuery",
       params: {}
     });
-    const code = sorftimeCode(payload);
-    if (code !== 0) throw new Error(sorftimeMessage(payload));
+    const data = payload.Data ?? payload.data;
+    const credits = sorftimeNumber(data?.Coin ?? data?.coin ?? payload.RequestLeft ?? payload.requestLeft ?? payload.requestleft);
+    if (credits == null) {
+      throw new SorftimeError("invalid", "Sorftime 未返回有效的积分余额，无法验证数据源。");
+    }
     sendJson(response, 200, {
       ok: true,
-      code,
-      message: sorftimeMessage(payload),
-      credits: payload?.Data?.Coin ?? payload?.data?.coin ?? payload?.RequestLeft ?? null
+      code: 0,
+      credits,
+      quotaOk: credits > 0
     });
     return;
   }
@@ -297,9 +338,8 @@ async function handleApi(request, response) {
       endpointName,
       params
     });
-    const code = sorftimeCode(payload);
-    if (code !== 0) {
-      throw new Error(`${sorftimeMessage(payload)}（节点：${nodeId || category}）`);
+    if (payload.Data == null && payload.data == null) {
+      throw new SorftimeError("data", "Sorftime 未返回商品数据，请更换类目或搜索词。");
     }
     sendJson(response, 200, payload);
     return;
@@ -314,7 +354,7 @@ async function handleApi(request, response) {
   sendJson(response, 404, { ok: false, message: "接口不存在。" });
 }
 
-const server = http.createServer(async (request, response) => {
+export const server = http.createServer(async (request, response) => {
   const pathname = new URL(request.url || "/", "http://127.0.0.1").pathname;
 
   if (pathname === "/api/health" && request.method === "GET") {
@@ -336,6 +376,7 @@ const server = http.createServer(async (request, response) => {
     } catch (error) {
       sendJson(response, 502, {
         ok: false,
+        reason: error instanceof SorftimeError ? error.reason : undefined,
         message: error instanceof Error ? error.message : String(error)
       });
     }
@@ -370,6 +411,8 @@ const server = http.createServer(async (request, response) => {
   }
 });
 
-server.listen(port, "127.0.0.1", () => {
-  console.log(`Decision cockpit preview: http://127.0.0.1:${port}`);
-});
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  server.listen(port, "127.0.0.1", () => {
+    console.log(`Decision cockpit preview: http://127.0.0.1:${port}`);
+  });
+}

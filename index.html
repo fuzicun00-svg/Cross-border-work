@@ -237,7 +237,7 @@
                   <fieldset class="form-section source-section">
                     <div class="section-heading-row">
                       <legend>Sorftime 数据源</legend>
-                      <span class="config-state source-state" id="source-state"><span class="state-dot pending"></span> 未验证</span>
+                      <span class="config-state source-state" id="source-state" role="status"><span class="state-dot pending"></span> 未验证</span>
                     </div>
                     <div class="field-wrap">
                       <label class="field-label" for="source-endpoint">接口地址</label>
@@ -245,14 +245,14 @@
                     </div>
                     <div class="field-wrap">
                       <label class="field-label" for="source-key">Account-SK <span class="optional-label">仅当前会话</span></label>
-                      <input id="source-key" name="source-key" type="password" placeholder="Sorftime Account-SK" autocomplete="off" />
+                      <input id="source-key" name="source-key" type="password" placeholder="Sorftime Account-SK" autocomplete="off" aria-describedby="source-hint source-error" />
                     </div>
                     <div class="source-actions">
                       <button class="secondary-button" type="button" id="connect-source"><span aria-hidden="true">↗</span> 验证连接</button>
                       <button class="text-button" type="button" id="use-demo">查看演示数据</button>
                     </div>
-                    <p class="field-hint" id="source-hint">可填写 Sorftime 官网或 API 地址；系统会自动改用官方 API 网关。演示数据只用于检查界面。</p>
-                    <p class="field-error" data-error-for="source"></p>
+                    <p class="field-hint" id="source-hint">使用 Sorftime API/CLI 服务的 Account-SK。</p>
+                    <p class="field-error" id="source-error" role="alert" data-error-for="source"></p>
                   </fieldset>
 
                   <div class="submit-area">
