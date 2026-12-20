@@ -581,6 +581,9 @@ function buildStrictBaseJudgment(inputs, evidence) {
   }
   const marketSales = Number(metrics.marketSales);
   const yoy = Number(metrics.yoy);
+  const priceBandSummary = Array.isArray(metrics.priceBands)
+    ? metrics.priceBands.filter((band) => band.asinCount > 0).map((band) => `${band.label} ${band.asinCount}个`).join("、")
+    : "";
   return {
     ...candidate,
     sales: candidate.sales,
@@ -595,10 +598,10 @@ function buildStrictBaseJudgment(inputs, evidence) {
       ? `全部必需证据阶段均已完成，类目月销量 ${formatNumber(marketSales)}，证据覆盖率 ${evidence.evidenceCoverage}%。`
       : `严格校验未放行：${blocking.slice(0, 2).join("；") || "关键证据不足"}。证据覆盖率 ${evidence.evidenceCoverage || 0}%，不得把该结果当作 GO。`,
     market: marketSales > 0
-      ? `类目市场快照月销量 ${formatNumber(marketSales)}；同比 ${Number.isFinite(yoy) ? `${yoy.toFixed(1)}%` : "不可用"}，数据来自 CategoryProductsReport / CategoryTrend。`
+      ? `类目市场快照月销量 ${formatNumber(marketSales)}；同比 ${Number.isFinite(yoy) ? `${yoy.toFixed(1)}%` : "不可用"}；价格带 ${priceBandSummary || "不可用"}。数据来自 CategoryProductsReport / CategoryTrend。`
       : "缺少可核验的类目月销量。",
     marketValue: marketSales > 0 ? `${formatNumber(marketSales)} / 月` : "不可用",
-    competition: `竞品池 ${metrics.poolSize || 0} 个去重 ASIN，真实竞品 ${metrics.competitorCount || 0} 个；Top 3 品牌集中度 ${metrics.topBrandShare == null ? "不可用" : `${metrics.topBrandShare.toFixed(1)}%`}。`,
+    competition: `竞品池 ${metrics.poolSize || 0} 个去重 ASIN，真实竞品 ${metrics.competitorCount || 0} 个；Top 3 品牌 ${metrics.topBrandShare == null ? "不可用" : `${metrics.topBrandShare.toFixed(1)}%`}，新品存活率 ${metrics.newProductSurvivalRate == null ? "不可用" : `${metrics.newProductSurvivalRate.toFixed(1)}%`}。`,
     competitionValue: metrics.competitorCount >= 10 ? `${metrics.competitorCount} 个` : "不足",
     budget: "首单全费用资金需求未取得可核验的采购报价、MOQ 和交期，未进行汇率或成本臆测。",
     budgetValue: "待核验",
