@@ -423,10 +423,15 @@ function assessPatentRisk(patentPayload) {
   };
 }
 
-function buildSelectionEvidence({ inputs, nodeId, categoryResult, reportResult, trendResult, keywordResults, detailResults, supplyResult, patentResult, keywords }) {
+function buildSelectionEvidence({ inputs, nodeId, categoryResult, reportResult, trendResults, keywordResults, detailResults, supplyResult, patentResult, reviewResult, keywords }) {
   const categoryProducts = listProducts(unwrapSorftimeData(categoryResult));
   const report = unwrapSorftimeData(reportResult);
-  const trend = parseTrend(unwrapSorftimeData(trendResult));
+  const salesTrend = parseTrend(unwrapSorftimeData(trendResults?.sales));
+  const priceTrend = parseTrend(unwrapSorftimeData(trendResults?.price));
+  const newShareTrend = parseTrend(unwrapSorftimeData(trendResults?.newShare));
+  const listingShareTrend = parseTrend(unwrapSorftimeData(trendResults?.listingShare));
+  const brandShareTrend = parseTrend(unwrapSorftimeData(trendResults?.brandShare));
+  const sellerShareTrend = parseTrend(unwrapSorftimeData(trendResults?.sellerShare));
   const rawKeywordProducts = keywordResults.flatMap((entry) => listProducts(unwrapSorftimeData(entry.payload)));
   const pool = [...new Map(
     [...categoryProducts, ...rawKeywordProducts]
@@ -452,21 +457,70 @@ function buildSelectionEvidence({ inputs, nodeId, categoryResult, reportResult, 
     })
     .sort((left, right) => (right.sales || 0) - (left.sales || 0))
     .slice(0, 20);
-  const trendValues = trend.map((point) => point.value).filter((value) => value >= 0);
+  const trendValues = salesTrend.map((point) => point.value).filter((value) => value >= 0);
   const latest = trendValues.at(-1);
   const previousYear = trendValues.length >= 13 ? trendValues.at(-13) : null;
   const yoy = latest != null && previousYear > 0 ? ((latest - previousYear) / previousYear) * 100 : null;
+  const monthValues = new Map();
+  for (const point of salesTrend) {
+    const month = point.period.slice(-2);
+    const values = monthValues.get(month) || [];
+    values.push(point.value);
+    monthValues.set(month, values);
+  }
+  const seasonalAverages = [...monthValues.entries()]
+    .map(([month, values]) => ({ month, value: values.reduce((sum, value) => sum + value, 0) / values.length }))
+    .sort((left, right) => right.value - left.value);
+  const peak = seasonalAverages[0] || null;
+  const trough = seasonalAverages.at(-1) || null;
+  const seasonality = peak && trough && trough.value > 0
+    ? {
+      peakMonths: seasonalAverages.filter((item) => item.value >= peak.value * 0.9).map((item) => item.month),
+      troughMonths: seasonalAverages.filter((item) => item.value <= trough.value * 1.1).map((item) => item.month),
+      peakTroughRatio: Math.round((peak.value / trough.value) * 100) / 100
+    }
+    : null;
+  const currentMonth = String(new Date().getMonth() + 1).padStart(2, "0");
+  const nextPeakMonth = seasonality?.peakMonths?.find((month) => month >= currentMonth) || seasonality?.peakMonths?.[0] || null;
+  const monthsToPeak = nextPeakMonth == null ? null : (Number(nextPeakMonth) - Number(currentMonth) + 12) % 12;
+  const daysToPeak = monthsToPeak == null ? null : monthsToPeak * 30;
   const reportSales = numberValue(report?.MonthlySalesVolume, report?.monthlySalesVolume);
   const marketSales = reportSales ?? sumSales(pool);
   const reportCount = numberValue(report?.ProductCount, report?.productCount);
   const newListings = numberValue(report?.NewListings6M, report?.newListings6M);
-  const newProductRate = reportCount > 0 && newListings != null ? (newListings / reportCount) * 100 : null;
+  const newProductRate = reportCount > 0 && newListings != null
+    ? (newListings / reportCount) * 100
+    : numberValue(newShareTrend.at(-1)?.value);
+  const priceBands = [
+    ["$0-$10", 0, 10],
+    ["$10-$20", 10, 20],
+    ["$20-$30", 20, 30],
+    ["$30-$50", 30, 50],
+    ["$50+", 50, Infinity]
+  ].map(([label, min, max]) => {
+    const items = pool.filter((product) => product.price != null && product.price >= min && product.price < max);
+    const sales = sumSales(items);
+    return {
+      label,
+      asinCount: items.length,
+      sales,
+      asinShare: pool.length ? Math.round((items.length / pool.length) * 1000) / 10 : null,
+      salesShare: sumSales(pool) ? Math.round((sales / sumSales(pool)) * 1000) / 10 : null
+    };
+  });
+  const newProductSurvivalRate = pool.length
+    ? Math.round((pool.filter((product) => product.reviews != null && product.reviews < 100).length / pool.length) * 1000) / 10
+    : null;
   const categoryStage = categoryProducts.length
     ? makeStage("complete", "CategoryRequest", `${categoryProducts.length} 条类目榜单记录`, { count: categoryProducts.length })
     : makeStage("blocked", "CategoryRequest", "未返回类目榜单");
-  const trendStage = trend.length >= 6
-    ? makeStage("complete", "CategoryTrend", `${trend.length} 个历史趋势点`, { points: trend })
-    : makeStage("missing", "CategoryTrend", "趋势点不足，无法判断 24 个月增长和季节性", { points: trend });
+  const trendStage = salesTrend.length >= 6
+    ? makeStage("complete", "CategoryTrend", `${salesTrend.length} 个销量趋势点`, {
+      points: salesTrend,
+      seasonality,
+      daysToPeak
+    })
+    : makeStage("missing", "CategoryTrend", "趋势点不足，无法判断 24 个月增长和季节性", { points: salesTrend });
   const keywordStage = pool.length >= 100
     ? makeStage("complete", "KeywordSearchResults", `5 个关键词合并去重后 ${pool.length} 个 ASIN`, { keywords, count: pool.length })
     : makeStage("blocked", "KeywordSearchResults", `5 个关键词合并去重后仅 ${pool.length} 个 ASIN，未达到 100+ 样本`, { keywords, count: pool.length });
@@ -490,6 +544,10 @@ function buildSelectionEvidence({ inputs, nodeId, categoryResult, reportResult, 
     : makeStage("missing", "ProductSearchFromName@601", "未取得可核验的 1688 采购报价、MOQ 或交期", { count: supplyItems.length });
   const patent = assessPatentRisk(patentResult);
   const patentStage = makeStage(patent.status, "PatentSearchFromKeyword", patent.detail, patent);
+  const customerSay = unwrapSorftimeData(reviewResult)?.CustomerSay ?? unwrapSorftimeData(reviewResult)?.customerSay;
+  const differentiationStage = customerSay
+    ? makeStage("complete", "ProductCustomersSay", "已取得候选 ASIN 的 Amazon CustomerSay 摘要", { text: String(customerSay).slice(0, 2000) })
+    : makeStage("missing", "ProductCustomersSay", "未取得竞品差评摘要，不能形成可核验的差异化评分");
   const candidate = [...realCompetitors].sort((left, right) => {
     const leftScore = (left.sales || 0) * 0.55 + (left.grossMargin || 0) * 40 + Math.min(left.rating || 0, 5) * 10;
     const rightScore = (right.sales || 0) * 0.55 + (right.grossMargin || 0) * 40 + Math.min(right.rating || 0, 5) * 10;
@@ -502,14 +560,15 @@ function buildSelectionEvidence({ inputs, nodeId, categoryResult, reportResult, 
     competitorPool: keywordStage,
     competitors: competitorStage,
     supplyChain: supplyStage,
-    patent: patentStage
+    patent: patentStage,
+    differentiation: differentiationStage
   };
   const requiredStages = Object.values(stages);
   const evidenceCoverage = Math.round((requiredStages.filter((stage) => stage.status === "complete").length / requiredStages.length) * 100);
   const hardRedlines = [];
   if ((candidate?.grossMargin ?? 0) < 15) hardRedlines.push("Sorftime 毛利率低于 15%，且未取得全费用净利率证据。");
   if (patent.level === "high") hardRedlines.push("关键词专利结果达到高风险阈值。");
-  const topBrandShare = concentration(realCompetitors, "brand");
+  const topBrandShare = numberValue(brandShareTrend.at(-1)?.value) ?? concentration(realCompetitors, "brand");
   if (topBrandShare != null && topBrandShare > 60) hardRedlines.push(`Top 3 品牌销量集中度 ${topBrandShare.toFixed(1)}% 超过 60%。`);
   if (newProductRate != null && newProductRate < 10) hardRedlines.push(`新品占比 ${newProductRate.toFixed(1)}% 低于 10%。`);
   if (inputs.sellerType === "新手" && /electronics|clothing|beauty|toys|supplements|电子|服装|美容|玩具|补充剂/i.test(inputs.category)) {
@@ -519,11 +578,11 @@ function buildSelectionEvidence({ inputs, nodeId, categoryResult, reportResult, 
   const scores = {
     market: marketSales > 5000 ? 5 : marketSales >= 1000 ? 3 : marketSales > 0 ? 1 : null,
     growth: yoy == null ? null : yoy > 10 ? 5 : yoy >= 0 ? 3 : 1,
-    competition: newProductRate == null ? null : newProductRate > 20 ? 5 : newProductRate >= 10 ? 3 : 1,
-    margin: candidate?.grossMargin == null ? null : candidate.grossMargin >= 20 ? 5 : candidate.grossMargin >= 15 ? 4 : 1,
-    differentiation: null,
-    supply: supplyItems.length ? 3 : null,
-    timing: null
+    competition: newProductSurvivalRate == null ? null : newProductSurvivalRate > 20 ? 5 : newProductSurvivalRate >= 10 ? 3 : 1,
+    margin: null,
+    differentiation: customerSay ? 3 : null,
+    supply: supplyWithPrice.length ? 3 : null,
+    timing: daysToPeak == null ? null : daysToPeak > 60 ? 5 : daysToPeak >= 30 ? 3 : 1
   };
   const weights = { market: 0.15, growth: 0.15, competition: 0.2, margin: 0.2, differentiation: 0.15, supply: 0.1, timing: 0.05 };
   const weightedValues = Object.entries(weights)
@@ -535,6 +594,28 @@ function buildSelectionEvidence({ inputs, nodeId, categoryResult, reportResult, 
   if (!Number.isFinite(candidate?.grossMargin)) hardRedlines.push("候选 ASIN 未返回 Sorftime 毛利率。");
   if (weightedScore == null) hardRedlines.push("7 维评分矩阵存在缺失维度，不能输出完整加权总分。");
   if (!supplyWithPrice.length) hardRedlines.push("未取得可核验采购报价、MOQ 与交期，不能完成全费用净利率和首单资金测算。");
+  if (!customerSay) hardRedlines.push("未取得竞品差评摘要，不能完成差异化空间判断。");
+  const topListingShare = numberValue(listingShareTrend.at(-1)?.value) ?? null;
+  const topSellerShare = numberValue(sellerShareTrend.at(-1)?.value) ?? concentration(realCompetitors, "seller");
+  const profitModel = {
+    status: "blocked",
+    sellingPrice: candidate?.price ?? null,
+    sorftimeGrossMargin: candidate?.grossMargin ?? null,
+    supplierPrice: supplyWithPrice[0]?.Price ?? supplyWithPrice[0]?.price ?? null,
+    supplierCurrency: "CNY",
+    costs: {
+      fba: candidate?.fbaFee ?? null,
+      platform: candidate?.platformFee ?? null,
+      headFreight: null,
+      ads: null,
+      returns: null,
+      other: null
+    },
+    netMargin: null,
+    sensitivity: null,
+    missing: ["头程运费", "广告预留", "退货成本", "其他运营成本", "可比汇率"]
+  };
+  hardRedlines.push("全费用净利率和敏感性分析未完成，Sorftime 毛利率不能替代净利率。");
   const gateDecision = blockingStages.length || hardRedlines.length ? "NO-GO" : "GO";
   return {
     timeAnchor: new Date().toISOString(),
@@ -549,24 +630,30 @@ function buildSelectionEvidence({ inputs, nodeId, categoryResult, reportResult, 
     metrics: {
       marketSales,
       yoy,
-      avgPrice: numberValue(report?.AvgPrice, report?.avgPrice),
+      avgPrice: numberValue(report?.AvgPrice, report?.avgPrice, priceTrend.at(-1)?.value == null ? null : priceTrend.at(-1).value / 100),
       newProductRate,
       topBrandShare,
-      topSellerShare: concentration(realCompetitors, "seller"),
+      topSellerShare,
+      topListingShare,
+      newProductSurvivalRate,
+      priceBands,
+      seasonality,
+      daysToPeak,
       poolSize: pool.length,
       competitorCount: realCompetitors.length,
-      trendPoints: trend.length,
+      trendPoints: salesTrend.length,
       weightedScore,
       netMargin: null,
       firstOrderFunding: null
     },
+    profitModel,
     candidate,
     competitors: realCompetitors,
     scores,
     raw: {
       category: categoryResult,
       report: reportResult,
-      trend: trendResult,
+      trend: trendResults,
       keywords: keywordResults.map((entry) => entry.payload),
       details: detailResults.map((entry) => entry.payload),
       supply: supplyResult,
@@ -600,9 +687,20 @@ async function runSelectionOrchestration(body) {
   const reportCall = await callSelectionEndpoint({
     endpoint, accountSK, endpointName: "CategoryProductsReport", params: { NodeId: nodeId, RankRange: 6 }
   });
-  const trendCall = await callSelectionEndpoint({
-    endpoint, accountSK, endpointName: "CategoryTrend", params: { nodeId, trendIndex: 0 }
-  });
+  const trendResults = {};
+  for (const [key, trendIndex] of Object.entries({
+    sales: 0,
+    price: 3,
+    newShare: 6,
+    listingShare: 28,
+    brandShare: 32,
+    sellerShare: 36
+  })) {
+    const trendCall = await callSelectionEndpoint({
+      endpoint, accountSK, endpointName: "CategoryTrend", params: { nodeId, trendIndex }
+    });
+    trendResults[key] = trendCall.payload;
+  }
   const keywords = deriveKeywords(category);
   const keywordResults = [];
   for (const keyword of keywords) {
@@ -627,6 +725,12 @@ async function runSelectionOrchestration(body) {
       endpoint, accountSK, endpointName: "ProductRequest", params: { asin: asins, trend: 1 }
     }));
   }
+  const preliminary = [...pool].sort((left, right) => (right.sales || 0) - (left.sales || 0))[0];
+  const reviewCall = preliminary?.asin
+    ? await callSelectionEndpoint({
+      endpoint, accountSK, endpointName: "ProductCustomersSay", params: { asin: preliminary.asin }
+    })
+    : { payload: null };
   const supplyCall = await callSelectionEndpoint({
     endpoint, accountSK, endpointName: "ProductSearchFromName", domain: 601,
     params: { Name: category, Page: 1 }
@@ -640,11 +744,12 @@ async function runSelectionOrchestration(body) {
     nodeId,
     categoryResult: categoryCall.payload,
     reportResult: reportCall.payload,
-    trendResult: trendCall.payload,
+    trendResults,
     keywordResults,
     detailResults,
     supplyResult: supplyCall.payload,
     patentResult: patentCall.payload,
+    reviewResult: reviewCall.payload,
     keywords
   });
   if (categoryLookup) evidence.categoryLookup = categoryLookup;

@@ -167,6 +167,9 @@ test("selection orchestration builds a 100+ ASIN evidence chain and preserves th
     if (endpoint === "PatentSearchFromKeyword") {
       return Response.json({ Code: 0, Data: [] });
     }
+    if (endpoint === "ProductCustomersSay") {
+      return Response.json({ Code: 0, Data: { CustomerSay: "用户反馈摘要：收纳方便，但拉链耐久性和尺寸标注仍有改进空间。" } });
+    }
     throw new Error(`unexpected endpoint ${endpoint}`);
   });
 

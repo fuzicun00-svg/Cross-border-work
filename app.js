@@ -339,7 +339,8 @@ function renderEvidenceChain(stages = {}) {
     competitorPool: "5 关键词竞品池",
     competitors: "真实竞品筛选",
     supplyChain: "1688 供应链",
-    patent: "专利风险初判"
+    patent: "专利风险初判",
+    differentiation: "竞品差评与差异化"
   };
   for (const [key, stage] of entries) {
     const row = document.createElement("div");
@@ -591,7 +592,7 @@ function buildStrictBaseJudgment(inputs, evidence) {
     modelConfidence: null,
     evidenceCoverage: evidence.evidenceCoverage || 0,
     summary: evidence.gateDecision === "GO"
-      ? `7 个证据阶段均已完成，类目月销量 ${formatNumber(marketSales)}，证据覆盖率 ${evidence.evidenceCoverage}%。`
+      ? `全部必需证据阶段均已完成，类目月销量 ${formatNumber(marketSales)}，证据覆盖率 ${evidence.evidenceCoverage}%。`
       : `严格校验未放行：${blocking.slice(0, 2).join("；") || "关键证据不足"}。证据覆盖率 ${evidence.evidenceCoverage || 0}%，不得把该结果当作 GO。`,
     market: marketSales > 0
       ? `类目市场快照月销量 ${formatNumber(marketSales)}；同比 ${Number.isFinite(yoy) ? `${yoy.toFixed(1)}%` : "不可用"}，数据来自 CategoryProductsReport / CategoryTrend。`
