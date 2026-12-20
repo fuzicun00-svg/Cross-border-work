@@ -310,6 +310,7 @@ function listProducts(data) {
   if (Array.isArray(data?.Products)) return data.Products;
   if (Array.isArray(data?.products)) return data.products;
   if (Array.isArray(data?.Data)) return data.Data;
+  if (data && (data.ASIN || data.Asin || data.asin)) return [data];
   return [];
 }
 
