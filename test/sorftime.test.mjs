@@ -117,3 +117,75 @@ test("invalid addresses and invalid keys never reach the network", async (t) => 
   }
   assert.equal(upstream.mock.callCount(), 0);
 });
+
+test("selection orchestration builds a 100+ ASIN evidence chain and preserves the hard gate", async (t) => {
+  const products = Array.from({ length: 100 }, (_, index) => ({
+    ASIN: `B0TEST${String(index).padStart(4, "0")}`,
+    Title: `Reusable ${index % 2 ? "storage" : "organizer"} product ${index}`,
+    Brand: `Brand ${index % 8}`,
+    BuyboxSeller: `Seller ${index % 12}`,
+    SalesPrice: 2999 + (index % 5) * 100,
+    ListingSalesVolumeOfMonth: 400 - index,
+    ProfitRate: 22,
+    RatingsCount: 220 + index,
+    Ratings: 4.4,
+    OnlineDays: 200 + index,
+    OnlineDate: "2026-01-01"
+  }));
+  const upstream = t.mock.method(globalThis, "fetch", async (url, options) => {
+    const endpoint = new URL(url).pathname.split("/").at(-1);
+    const body = JSON.parse(options.body || "{}");
+    if (endpoint === "CategoryRequest") {
+      return Response.json({ Code: 0, Data: { Products: products.slice(0, 12) } });
+    }
+    if (endpoint === "CategoryProductsReport") {
+      return Response.json({
+        Code: 0,
+        Data: {
+          ProductCount: 240,
+          MonthlySalesVolume: 32000,
+          AvgPrice: 2999,
+          NewListings6M: 60
+        }
+      });
+    }
+    if (endpoint === "CategoryTrend") {
+      return Response.json({ Code: 0, Data: [202501, 10000, 202502, 10200, 202503, 10400, 202504, 10600, 202505, 10800, 202506, 11000, 202507, 11200, 202508, 11400, 202509, 11600, 202510, 11800, 202511, 12000, 202512, 12200, 202601, 12400] });
+    }
+    if (endpoint === "KeywordSearchResults") {
+      const pageIndex = Number(body.pageIndex || body.PageIndex || 1);
+      const offset = (["kitchen", "kitchen organizer", "kitchen storage", "kitchen portable", "kitchen replacement"].indexOf(body.keyword) * 20);
+      return Response.json({ Code: 0, Data: { Products: pageIndex === 1 ? products.slice(offset, offset + 20) : [] } });
+    }
+    if (endpoint === "ProductRequest") {
+      const asins = String(body.asin || "").split(",").filter(Boolean);
+      return Response.json({ Code: 0, Data: { Products: products.filter((product) => asins.includes(product.ASIN)) } });
+    }
+    if (endpoint === "ProductSearchFromName") {
+      return Response.json({ Code: 0, Data: [{ Title: "supplier", Price: 1.2, WholesalePriceRange: [{ price: 1.2, purchaseQuantity: ">= 100" }], MinOrderQuantity: 100, ShippingTime: "48 hours" }] });
+    }
+    if (endpoint === "PatentSearchFromKeyword") {
+      return Response.json({ Code: 0, Data: [] });
+    }
+    throw new Error(`unexpected endpoint ${endpoint}`);
+  });
+
+  const response = await post("selection", {
+    endpoint: "https://cli.sorftime.com/api",
+    category: "kitchen",
+    nodeId: "7073960011",
+    sellerType: "经验",
+    budget: 50000,
+    currency: "USD"
+  });
+  assert.equal(response.status, 200);
+  assert.equal(response.body.ok, true);
+  assert.equal(response.body.nodeId, "7073960011");
+  assert.equal(response.body.metrics.poolSize, 100);
+  assert.equal(response.body.metrics.competitorCount, 20);
+  assert.equal(response.body.evidenceCoverage, 100);
+  assert.equal(response.body.gateDecision, "NO-GO");
+  assert.ok(response.body.hardRedlines.some((item) => item.includes("7 维评分矩阵")));
+  const domains = upstream.mock.calls.map((call) => new URL(call.arguments[0]).searchParams.get("domain"));
+  assert.ok(domains.includes("601"));
+});

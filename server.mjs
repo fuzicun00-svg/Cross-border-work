@@ -99,7 +99,7 @@ class SorftimeError extends Error {
   }
 }
 
-function normalizeSorftimeUrl(input, endpointName) {
+function normalizeSorftimeUrl(input, endpointName, domain = 1) {
   let url;
   try {
     url = new URL(String(input || defaultSorftimeEndpoint).trim() || defaultSorftimeEndpoint);
@@ -112,7 +112,7 @@ function normalizeSorftimeUrl(input, endpointName) {
   if (!hosts.includes(url.hostname) || url.protocol !== "https:" || url.port || url.username || url.password) {
     throw new SorftimeError("config", `仅支持 Sorftime 官方 HTTPS 地址，请使用 ${defaultSorftimeEndpoint}。`);
   }
-  return new URL(`${defaultSorftimeEndpoint}/${endpointName}?domain=1`);
+  return new URL(`${defaultSorftimeEndpoint}/${endpointName}?domain=${encodeURIComponent(domain)}`);
 }
 
 function sorftimeNetworkError(error) {
@@ -165,13 +165,13 @@ function checkSorftimeResponse(status, payload, endpointName) {
   }
 }
 
-async function callSorftime({ endpoint, accountSK, endpointName, params }) {
+async function callSorftime({ endpoint, accountSK, endpointName, params, domain = 1 }) {
   const key = String(accountSK || "").trim();
   if (!/^[!-~]+$/.test(key)) {
     throw new SorftimeError("config", "请填写有效的 Sorftime Account-SK，不能包含空格或换行。");
   }
 
-  const url = normalizeSorftimeUrl(endpoint, endpointName);
+  const url = normalizeSorftimeUrl(endpoint, endpointName, domain);
   let response;
   let text;
   try {
@@ -301,6 +301,355 @@ async function callModel({ endpoint, apiKey, provider, model, messages }) {
   return { text: output, provider: selectedProvider };
 }
 
+function unwrapSorftimeData(payload) {
+  return payload?.Data ?? payload?.data ?? payload;
+}
+
+function listProducts(data) {
+  if (Array.isArray(data)) return data;
+  if (Array.isArray(data?.Products)) return data.Products;
+  if (Array.isArray(data?.products)) return data.products;
+  if (Array.isArray(data?.Data)) return data.Data;
+  return [];
+}
+
+function numberValue(...values) {
+  for (const value of values) {
+    const number = Number(value);
+    if (Number.isFinite(number)) return number;
+  }
+  return null;
+}
+
+function moneyValue(value) {
+  const number = Number(value);
+  return Number.isFinite(number) && number >= 0 ? number / 100 : null;
+}
+
+function normalizeEvidenceProduct(product) {
+  const price = moneyValue(product.SalesPrice ?? product.salesPrice ?? product.Price ?? product.price);
+  const sales = numberValue(
+    product.ListingSalesVolumeOfMonth,
+    product.listingSalesVolumeOfMonth,
+    product.monthlySales
+  );
+  return {
+    asin: String(product.ASIN ?? product.Asin ?? product.asin ?? "").trim() || null,
+    title: String(product.Title ?? product.title ?? "").trim() || null,
+    brand: String(product.Brand ?? product.brand ?? "").trim() || null,
+    seller: String(product.BuyboxSeller ?? product.buyboxSeller ?? product.StoreName ?? product.storeName ?? "").trim() || null,
+    sellerCountry: product.BuyboxSellerAddress ?? product.buyboxSellerAddress ?? null,
+    price,
+    sales,
+    salesAmount: moneyValue(product.ListingSalesOfMonth ?? product.listingSalesOfMonth),
+    profit: moneyValue(product.Profit ?? product.profit),
+    grossMargin: numberValue(product.ProfitRate, product.profitRate),
+    fbaFee: moneyValue(product.FbaFee ?? product.fbaFee),
+    platformFee: moneyValue(product.PlatformFee ?? product.platformFee),
+    reviews: numberValue(product.RatingsCount, product.ratingsCount, product.ReviewsCount, product.reviewsCount),
+    rating: numberValue(product.Ratings, product.ratings),
+    onlineDays: numberValue(product.OnlineDays, product.onlineDays),
+    onlineDate: product.OnlineDate ?? product.onlineDate ?? null,
+    sellerCount: numberValue(product.SellerCount, product.sellerCount),
+    category: product.Category ?? product.category ?? null,
+    raw: product
+  };
+}
+
+function parseTrend(data) {
+  const values = Array.isArray(data) ? data : [];
+  const points = [];
+  for (let index = 0; index + 1 < values.length; index += 2) {
+    const period = String(values[index]);
+    const value = Number(values[index + 1]);
+    if (/^\d{6,8}$/.test(period) && Number.isFinite(value)) points.push({ period, value });
+  }
+  return points;
+}
+
+function sumSales(products) {
+  return products.reduce((total, product) => total + (Number.isFinite(product.sales) && product.sales > 0 ? product.sales : 0), 0);
+}
+
+function concentration(products, field, top = 3) {
+  const totals = new Map();
+  for (const product of products) {
+    const key = product[field] || "未标注";
+    totals.set(key, (totals.get(key) || 0) + (product.sales || 0));
+  }
+  const total = [...totals.values()].reduce((sum, value) => sum + value, 0);
+  if (!total) return null;
+  const topValue = [...totals.values()].sort((a, b) => b - a).slice(0, top).reduce((sum, value) => sum + value, 0);
+  return Math.round((topValue / total) * 1000) / 10;
+}
+
+function makeStage(status, source, detail, data = null) {
+  return { status, source, detail, data };
+}
+
+async function callSelectionEndpoint({ endpoint, accountSK, endpointName, params, domain = 1 }) {
+  try {
+    const payload = await callSorftime({ endpoint, accountSK, endpointName, params, domain });
+    return { payload, error: null };
+  } catch (error) {
+    if (error instanceof SorftimeError && ["auth", "permission", "quota", "network", "rate"].includes(error.reason)) {
+      throw error;
+    }
+    return { payload: null, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+function deriveKeywords(category) {
+  const base = String(category || "").trim();
+  return [...new Set([
+    base,
+    `${base} organizer`,
+    `${base} storage`,
+    `${base} portable`,
+    `${base} replacement`
+  ].map((keyword) => keyword.trim()).filter(Boolean))].slice(0, 5);
+}
+
+function assessPatentRisk(patentPayload) {
+  const records = listProducts(unwrapSorftimeData(patentPayload));
+  if (!patentPayload) return { status: "missing", level: null, records: 0, detail: "专利检索未完成，不能放行。" };
+  if (!records.length) return { status: "complete", level: "low", records: 0, detail: "关键词检索未返回专利记录；这不是法律意见，仍需上架前复核。" };
+  return {
+    status: "complete",
+    level: records.length >= 10 ? "high" : records.length >= 3 ? "medium" : "low",
+    records: records.length,
+    detail: `Sorftime 返回 ${records.length} 条关键词专利记录，需结合产品结构和公告号逐条复核。`
+  };
+}
+
+function buildSelectionEvidence({ inputs, nodeId, categoryResult, reportResult, trendResult, keywordResults, detailResults, supplyResult, patentResult, keywords }) {
+  const categoryProducts = listProducts(unwrapSorftimeData(categoryResult));
+  const report = unwrapSorftimeData(reportResult);
+  const trend = parseTrend(unwrapSorftimeData(trendResult));
+  const rawKeywordProducts = keywordResults.flatMap((entry) => listProducts(unwrapSorftimeData(entry.payload)));
+  const pool = [...new Map(
+    [...categoryProducts, ...rawKeywordProducts]
+      .map((product) => normalizeEvidenceProduct(product))
+      .filter((product) => product.asin)
+      .map((product) => [product.asin, product])
+  ).values()];
+  const detailed = detailResults.flatMap((entry) => listProducts(unwrapSorftimeData(entry.payload))).map(normalizeEvidenceProduct);
+  const merged = [...new Map([...pool, ...detailed].filter((product) => product.asin).map((product) => [product.asin, product])).values()];
+  const excluded = [];
+  const accessoryPattern = /\b(replacement|case|cover|strap|adapter|accessory|parts|refill|filter)\b/i;
+  const realCompetitors = merged
+    .filter((product) => {
+      if (!product.price || product.price <= 0) {
+        excluded.push({ asin: product.asin, reason: "缺少有效售价" });
+        return false;
+      }
+      if (accessoryPattern.test(product.title || "")) {
+        excluded.push({ asin: product.asin, reason: "标题疑似配件或替换件" });
+        return false;
+      }
+      return true;
+    })
+    .sort((left, right) => (right.sales || 0) - (left.sales || 0))
+    .slice(0, 20);
+  const trendValues = trend.map((point) => point.value).filter((value) => value >= 0);
+  const latest = trendValues.at(-1);
+  const previousYear = trendValues.length >= 13 ? trendValues.at(-13) : null;
+  const yoy = latest != null && previousYear > 0 ? ((latest - previousYear) / previousYear) * 100 : null;
+  const reportSales = numberValue(report?.MonthlySalesVolume, report?.monthlySalesVolume);
+  const marketSales = reportSales ?? sumSales(pool);
+  const reportCount = numberValue(report?.ProductCount, report?.productCount);
+  const newListings = numberValue(report?.NewListings6M, report?.newListings6M);
+  const newProductRate = reportCount > 0 && newListings != null ? (newListings / reportCount) * 100 : null;
+  const categoryStage = categoryProducts.length
+    ? makeStage("complete", "CategoryRequest", `${categoryProducts.length} 条类目榜单记录`, { count: categoryProducts.length })
+    : makeStage("blocked", "CategoryRequest", "未返回类目榜单");
+  const trendStage = trend.length >= 6
+    ? makeStage("complete", "CategoryTrend", `${trend.length} 个历史趋势点`, { points: trend })
+    : makeStage("missing", "CategoryTrend", "趋势点不足，无法判断 24 个月增长和季节性", { points: trend });
+  const keywordStage = pool.length >= 100
+    ? makeStage("complete", "KeywordSearchResults", `5 个关键词合并去重后 ${pool.length} 个 ASIN`, { keywords, count: pool.length })
+    : makeStage("blocked", "KeywordSearchResults", `5 个关键词合并去重后仅 ${pool.length} 个 ASIN，未达到 100+ 样本`, { keywords, count: pool.length });
+  const competitorStage = realCompetitors.length >= 10
+    ? makeStage("complete", "ProductRequest", `保留 ${realCompetitors.length} 个真实竞品，排除 ${excluded.length} 个`, { competitors: realCompetitors, excluded })
+    : makeStage("blocked", "ProductRequest", `真实竞品仅 ${realCompetitors.length} 个，未达到 10-20 个要求`, { competitors: realCompetitors, excluded });
+  const supplyData = unwrapSorftimeData(supplyResult);
+  const supplyItems = listProducts(supplyData);
+  const supplyWithPrice = supplyItems.filter((item) => Number.isFinite(Number(item.Price ?? item.price)) || item.WholesalePriceRange);
+  const supplyStage = supplyResult && supplyWithPrice.length
+    ? makeStage("complete", "ProductSearchFromName@601", `1688 返回 ${supplyWithPrice.length} 条带报价货源记录`, {
+      count: supplyWithPrice.length,
+      items: supplyWithPrice.slice(0, 20).map((item) => ({
+        title: item.Title ?? item.title ?? null,
+        price: item.Price ?? item.price ?? null,
+        wholesalePriceRange: item.WholesalePriceRange ?? item.wholesalePriceRange ?? null,
+        minOrderQuantity: item.MinOrderQuantity ?? item.minOrderQuantity ?? null,
+        shippingTime: item.ShippingTime ?? item.shippingTime ?? null
+      }))
+    })
+    : makeStage("missing", "ProductSearchFromName@601", "未取得可核验的 1688 采购报价、MOQ 或交期", { count: supplyItems.length });
+  const patent = assessPatentRisk(patentResult);
+  const patentStage = makeStage(patent.status, "PatentSearchFromKeyword", patent.detail, patent);
+  const candidate = [...realCompetitors].sort((left, right) => {
+    const leftScore = (left.sales || 0) * 0.55 + (left.grossMargin || 0) * 40 + Math.min(left.rating || 0, 5) * 10;
+    const rightScore = (right.sales || 0) * 0.55 + (right.grossMargin || 0) * 40 + Math.min(right.rating || 0, 5) * 10;
+    return rightScore - leftScore;
+  })[0] || merged[0] || null;
+  const stages = {
+    category: categoryStage,
+    marketReport: reportResult ? makeStage("complete", "CategoryProductsReport", "类目市场快照已返回", report) : makeStage("missing", "CategoryProductsReport", "类目市场快照缺失"),
+    trend: trendStage,
+    competitorPool: keywordStage,
+    competitors: competitorStage,
+    supplyChain: supplyStage,
+    patent: patentStage
+  };
+  const requiredStages = Object.values(stages);
+  const evidenceCoverage = Math.round((requiredStages.filter((stage) => stage.status === "complete").length / requiredStages.length) * 100);
+  const hardRedlines = [];
+  if ((candidate?.grossMargin ?? 0) < 15) hardRedlines.push("Sorftime 毛利率低于 15%，且未取得全费用净利率证据。");
+  if (patent.level === "high") hardRedlines.push("关键词专利结果达到高风险阈值。");
+  const topBrandShare = concentration(realCompetitors, "brand");
+  if (topBrandShare != null && topBrandShare > 60) hardRedlines.push(`Top 3 品牌销量集中度 ${topBrandShare.toFixed(1)}% 超过 60%。`);
+  if (newProductRate != null && newProductRate < 10) hardRedlines.push(`新品占比 ${newProductRate.toFixed(1)}% 低于 10%。`);
+  if (inputs.sellerType === "新手" && /electronics|clothing|beauty|toys|supplements|电子|服装|美容|玩具|补充剂/i.test(inputs.category)) {
+    hardRedlines.push("新手卖家禁入该类目。");
+  }
+  const blockingStages = requiredStages.filter((stage) => stage.status !== "complete").map((stage) => stage.source);
+  const scores = {
+    market: marketSales > 5000 ? 5 : marketSales >= 1000 ? 3 : marketSales > 0 ? 1 : null,
+    growth: yoy == null ? null : yoy > 10 ? 5 : yoy >= 0 ? 3 : 1,
+    competition: newProductRate == null ? null : newProductRate > 20 ? 5 : newProductRate >= 10 ? 3 : 1,
+    margin: candidate?.grossMargin == null ? null : candidate.grossMargin >= 20 ? 5 : candidate.grossMargin >= 15 ? 4 : 1,
+    differentiation: null,
+    supply: supplyItems.length ? 3 : null,
+    timing: null
+  };
+  const weights = { market: 0.15, growth: 0.15, competition: 0.2, margin: 0.2, differentiation: 0.15, supply: 0.1, timing: 0.05 };
+  const weightedValues = Object.entries(weights)
+    .filter(([key]) => Number.isFinite(scores[key]))
+    .map(([key, weight]) => scores[key] * weight);
+  const weightedScore = weightedValues.length === Object.keys(weights).length
+    ? Math.round(weightedValues.reduce((sum, value) => sum + value, 0) * 100) / 100
+    : null;
+  if (!Number.isFinite(candidate?.grossMargin)) hardRedlines.push("候选 ASIN 未返回 Sorftime 毛利率。");
+  if (weightedScore == null) hardRedlines.push("7 维评分矩阵存在缺失维度，不能输出完整加权总分。");
+  if (!supplyWithPrice.length) hardRedlines.push("未取得可核验采购报价、MOQ 与交期，不能完成全费用净利率和首单资金测算。");
+  const gateDecision = blockingStages.length || hardRedlines.length ? "NO-GO" : "GO";
+  return {
+    timeAnchor: new Date().toISOString(),
+    inputs: { category: inputs.category, sellerType: inputs.sellerType, budget: inputs.budget, currency: inputs.currency },
+    nodeId,
+    keywords,
+    stages,
+    evidenceCoverage,
+    gateDecision,
+    blockingStages,
+    hardRedlines,
+    metrics: {
+      marketSales,
+      yoy,
+      avgPrice: numberValue(report?.AvgPrice, report?.avgPrice),
+      newProductRate,
+      topBrandShare,
+      topSellerShare: concentration(realCompetitors, "seller"),
+      poolSize: pool.length,
+      competitorCount: realCompetitors.length,
+      trendPoints: trend.length,
+      weightedScore,
+      netMargin: null,
+      firstOrderFunding: null
+    },
+    candidate,
+    competitors: realCompetitors,
+    scores,
+    raw: {
+      category: categoryResult,
+      report: reportResult,
+      trend: trendResult,
+      keywords: keywordResults.map((entry) => entry.payload),
+      details: detailResults.map((entry) => entry.payload),
+      supply: supplyResult,
+      patent: patentResult
+    }
+  };
+}
+
+async function runSelectionOrchestration(body) {
+  const category = String(body.category || "").trim();
+  const accountSK = body.accountSK;
+  const endpoint = body.endpoint;
+  if (!category) throw new SorftimeError("config", "缺少选品类目。");
+  let nodeId = String(body.nodeId || "").trim();
+  let categoryLookup = null;
+  if (!/^\d+$/.test(nodeId)) {
+    const lookup = await callSelectionEndpoint({
+      endpoint, accountSK, endpointName: "CategorySearchFromName", params: { name: category }
+    });
+    categoryLookup = lookup.payload;
+    const matches = listProducts(unwrapSorftimeData(categoryLookup));
+    const match = matches.find((item) => /^\d+$/.test(String(item.NodeId ?? item.nodeId ?? "")));
+    nodeId = String(match?.NodeId ?? match?.nodeId ?? "");
+  }
+  if (!/^\d+$/.test(nodeId)) {
+    throw new SorftimeError("data", "Sorftime 未返回可用于分析的真实 Amazon NodeId。请改用更具体的类目名称。");
+  }
+  const categoryCall = await callSelectionEndpoint({
+    endpoint, accountSK, endpointName: "CategoryRequest", params: { nodeId: nodeId }
+  });
+  const reportCall = await callSelectionEndpoint({
+    endpoint, accountSK, endpointName: "CategoryProductsReport", params: { NodeId: nodeId, RankRange: 6 }
+  });
+  const trendCall = await callSelectionEndpoint({
+    endpoint, accountSK, endpointName: "CategoryTrend", params: { nodeId, trendIndex: 0 }
+  });
+  const keywords = deriveKeywords(category);
+  const keywordResults = [];
+  for (const keyword of keywords) {
+    for (let pageIndex = 1; pageIndex <= 5; pageIndex += 1) {
+      const result = await callSelectionEndpoint({
+        endpoint, accountSK, endpointName: "KeywordSearchResults",
+        params: { keyword, pageIndex, pageSize: 20 }
+      });
+      keywordResults.push({ keyword, pageIndex, ...result });
+      const count = listProducts(unwrapSorftimeData(result.payload)).length;
+      if (count < 20) break;
+    }
+  }
+  const pool = [...new Map(keywordResults.flatMap((entry) => listProducts(unwrapSorftimeData(entry.payload)))
+    .map((product) => normalizeEvidenceProduct(product))
+    .filter((product) => product.asin)
+    .map((product) => [product.asin, product])).values()];
+  const detailResults = [];
+  for (let index = 0; index < Math.min(pool.length, 100); index += 10) {
+    const asins = pool.slice(index, index + 10).map((product) => product.asin).join(",");
+    detailResults.push(await callSelectionEndpoint({
+      endpoint, accountSK, endpointName: "ProductRequest", params: { asin: asins, trend: 1 }
+    }));
+  }
+  const supplyCall = await callSelectionEndpoint({
+    endpoint, accountSK, endpointName: "ProductSearchFromName", domain: 601,
+    params: { Name: category, Page: 1 }
+  });
+  const patentCall = await callSelectionEndpoint({
+    endpoint, accountSK, endpointName: "PatentSearchFromKeyword",
+    params: { keyword: category, pageIndex: 1, pageSize: 30 }
+  });
+  const evidence = buildSelectionEvidence({
+    inputs: body,
+    nodeId,
+    categoryResult: categoryCall.payload,
+    reportResult: reportCall.payload,
+    trendResult: trendCall.payload,
+    keywordResults,
+    detailResults,
+    supplyResult: supplyCall.payload,
+    patentResult: patentCall.payload,
+    keywords
+  });
+  if (categoryLookup) evidence.categoryLookup = categoryLookup;
+  return evidence;
+}
+
 async function handleApi(request, response) {
   const pathname = new URL(request.url || "/", "http://127.0.0.1").pathname;
   const body = await readJsonBody(request);
@@ -342,6 +691,12 @@ async function handleApi(request, response) {
       throw new SorftimeError("data", "Sorftime 未返回商品数据，请更换类目或搜索词。");
     }
     sendJson(response, 200, payload);
+    return;
+  }
+
+  if (pathname === "/api/sorftime/selection") {
+    const evidence = await runSelectionOrchestration(body);
+    sendJson(response, 200, { ok: true, ...evidence });
     return;
   }
 

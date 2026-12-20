@@ -135,12 +135,12 @@
                     <label class="field-label" for="category">Amazon 美国站类目</label>
                     <select id="category" name="category">
                       <option value="">选择一个大类</option>
-                      <option value="家居与厨房" data-node-id="home-garden">家居与厨房</option>
-                      <option value="运动与户外" data-node-id="sporting-goods">运动与户外</option>
-                      <option value="美容与个人护理" data-node-id="beauty">美容与个人护理</option>
-                      <option value="宠物用品" data-node-id="pet-supplies">宠物用品</option>
-                      <option value="工具与家居装修" data-node-id="hi">工具与家居装修</option>
-                      <option value="玩具与游戏" data-node-id="toys-and-games">玩具与游戏</option>
+                      <option value="家居与厨房">家居与厨房</option>
+                      <option value="运动与户外">运动与户外</option>
+                      <option value="美容与个人护理">美容与个人护理</option>
+                      <option value="宠物用品">宠物用品</option>
+                      <option value="工具与家居装修">工具与家居装修</option>
+                      <option value="玩具与游戏">玩具与游戏</option>
                       <option value="custom">自定义方向</option>
                     </select>
                     <div class="field-wrap custom-category-wrap is-hidden" id="custom-category-wrap">
@@ -301,9 +301,11 @@
                   <div class="progress-track"><span id="progress-bar"></span></div>
                   <div class="progress-list">
                     <div class="progress-item is-current" data-progress="0"><span>01</span><strong>读取切入条件</strong><i>进行中</i></div>
-                    <div class="progress-item" data-progress="1"><span>02</span><strong>获取 Sorftime 类目数据</strong><i>等待</i></div>
-                    <div class="progress-item" data-progress="2"><span>03</span><strong>筛选候选产品与利润边界</strong><i>等待</i></div>
-                    <div class="progress-item" data-progress="3"><span>04</span><strong>生成可追溯决策</strong><i>等待</i></div>
+                    <div class="progress-item" data-progress="1"><span>02</span><strong>获取类目快照与 24 个月趋势</strong><i>等待</i></div>
+                    <div class="progress-item" data-progress="2"><span>03</span><strong>构建 5 关键词竞品池</strong><i>等待</i></div>
+                    <div class="progress-item" data-progress="3"><span>04</span><strong>核验 100+ ASIN 与真实竞品</strong><i>等待</i></div>
+                    <div class="progress-item" data-progress="4"><span>05</span><strong>执行利润、供应链与专利校验</strong><i>等待</i></div>
+                    <div class="progress-item" data-progress="5"><span>06</span><strong>生成可追溯决策</strong><i>等待</i></div>
                   </div>
                   <p class="progress-note">当前只处理第 01 步。完成后由你确认是否继续。</p>
                 </div>
@@ -318,9 +320,10 @@
                         <span class="decision-tag" id="decision-tag">可进入下一步验证</span>
                       </div>
                       <p id="decision-summary">基于当前输入和可用数据，候选产品具备继续验证的条件。</p>
+                      <span class="evidence-coverage" id="evidence-coverage">证据覆盖率：—</span>
                     </div>
                     <div class="confidence-ring" id="confidence-ring">
-                      <span id="confidence-value">78</span><small>置信度</small>
+                      <span id="confidence-value">78</span><small>模型置信度</small>
                     </div>
                   </div>
 
@@ -348,6 +351,7 @@
                     <div class="evidence-row"><span class="evidence-icon green">↗</span><div><strong>市场容量</strong><p id="evidence-market">类目月度销量处于可验证区间，数据来自 Sorftime 类目榜单。</p></div><b id="evidence-market-value">+14.2%</b></div>
                     <div class="evidence-row"><span class="evidence-icon amber">◇</span><div><strong>竞争格局</strong><p id="evidence-competition">头部集中度可控，仍存在中腰部切入空间。</p></div><b id="evidence-competition-value">中等</b></div>
                     <div class="evidence-row"><span class="evidence-icon blue">⌁</span><div><strong>资金匹配</strong><p id="evidence-budget">预计启动资金未超过本次预算输入。</p></div><b id="evidence-budget-value">匹配</b></div>
+                    <div class="evidence-chain" id="evidence-chain"></div>
                   </div>
 
                   <div class="tab-panel is-hidden" id="tab-score">
@@ -355,6 +359,9 @@
                     <div class="score-row"><span>增长趋势</span><div class="score-track"><i id="score-growth-bar" style="width: 74%"></i></div><b id="score-growth-value">3.7 / 5</b></div>
                     <div class="score-row"><span>竞争强度</span><div class="score-track"><i id="score-competition-bar" class="warning" style="width: 58%"></i></div><b id="score-competition-value">2.9 / 5</b></div>
                     <div class="score-row"><span>利润空间</span><div class="score-track"><i id="score-margin-bar" style="width: 78%"></i></div><b id="score-margin-value">3.9 / 5</b></div>
+                    <div class="score-row"><span>差异化空间</span><div class="score-track"><i id="score-differentiation-bar" class="is-unavailable"></i></div><b id="score-differentiation-value">不可用</b></div>
+                    <div class="score-row"><span>供应链可行性</span><div class="score-track"><i id="score-supply-bar" class="is-unavailable"></i></div><b id="score-supply-value">不可用</b></div>
+                    <div class="score-row"><span>上线时机</span><div class="score-track"><i id="score-timing-bar" class="is-unavailable"></i></div><b id="score-timing-value">不可用</b></div>
                   </div>
 
                   <div class="tab-panel is-hidden" id="tab-risk">

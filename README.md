@@ -1,6 +1,6 @@
 # Cross-border Decision Cockpit
 
-第 01 步“选品调研”的可视化决策工作台。当前实现包含输入校验、AI 模型配置、Sorftime 数据源配置、结果展示和第 01 步确认门禁。
+第 01 步“选品调研”的可视化决策工作台。当前实现包含输入校验、AI 模型配置、Sorftime 数据源配置、严格证据链编排、结果展示和第 01 步确认门禁。
 
 ## 运行预览
 
@@ -28,7 +28,16 @@ npm run dev
 - **已连接 · 额度不足**：账号认证成功，但积分为零或负数。实时分析已暂停，恢复额度或更换账号后重新验证。
 - **已连接**：余额为正。实际查询能否成功仍取决于当次所需积分和接口权限；返回 `Code=694` 时需同时检查这两项。
 
-Amazon US 大类会调用 Sorftime `CategoryRequest`，自定义方向会调用 `ProductSearchFromName`。接口要求返回 `Code`/`Data` 结构。Sorftime 返回候选后，即使 AI API 暂时不可用，界面仍会保留真实 ASIN/指标并显示规则初筛；AI 未完成时结论固定为 `NO-GO`，不能确认进入下一步，也不会编造数据。
+点击“开始第 01 步分析”后，后端按线性顺序执行并保留阶段证据：
+
+1. 通过 `CategorySearchFromName`（必要时）解析真实 Amazon `NodeId`。
+2. 调用 `CategoryRequest`、`CategoryProductsReport` 和 `CategoryTrend`，取得类目快照、销量趋势和价格/新品/集中度指标。
+3. 用 5 个关键词遍历分页 `KeywordSearchResults`，合并去重，少于 100 个 ASIN 时阻断。
+4. 批量调用 `ProductRequest`，记录排除原因并保留 10–20 个真实竞品。
+5. 调用 1688 `ProductSearchFromName`（domain `601`）核验报价，调用 `PatentSearchFromKeyword` 做专利风险初判。
+6. 按 7 维矩阵和一票否决规则生成门禁结果，再让用户配置的 AI 只解释已取得的证据。
+
+每个阶段都带有 `missing`、`running`、`complete` 或 `blocked` 状态。缺少 100+ ASIN、完整 7 维评分、全费用净利率、供应链报价/ MOQ /交期、专利检索或其他硬证据时，决策固定为 `NO-GO`，不能确认进入下一步，也不会编造数据。页面将模型置信度和证据覆盖率分开显示；`0–1` 置信度会自动转换为百分比。
 
 Sorftime 的 Account-SK 和模型 API Key 只在当前浏览器会话中发送到本机代理，不写入仓库或本地配置文件。正式部署时应将代理放到受控后端，并使用环境变量或密钥管理服务。
 

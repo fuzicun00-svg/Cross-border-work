@@ -38,8 +38,10 @@ const liveClock = document.querySelector("#live-clock");
 
 const progressSteps = [
   "读取切入条件",
-  "获取 Sorftime 类目数据",
-  "筛选候选产品与利润边界",
+  "获取类目快照与 24 个月趋势",
+  "构建 5 关键词竞品池",
+  "核验 100+ ASIN 与真实竞品",
+  "执行利润、供应链与专利校验",
   "生成可追溯决策"
 ];
 
@@ -261,8 +263,8 @@ function parseDecisionJson(text) {
 function updateProgress(index) {
   const safeIndex = Math.min(index, progressSteps.length - 1);
   progressTitle.textContent = progressSteps[safeIndex];
-  progressCount.textContent = `0${safeIndex + 1} / 04`;
-  progressBar.style.width = `${Math.max(12, (safeIndex + 1) * 25)}%`;
+  progressCount.textContent = `0${safeIndex + 1} / 06`;
+  progressBar.style.width = `${Math.max(10, (safeIndex + 1) * (100 / progressSteps.length))}%`;
   document.querySelectorAll(".progress-item").forEach((item, itemIndex) => {
     item.classList.toggle("is-current", itemIndex === safeIndex);
     item.classList.toggle("is-done", itemIndex < safeIndex);
@@ -275,7 +277,10 @@ function renderScoreMatrix(scores = {}) {
     ["market", "#score-market-bar", "#score-market-value"],
     ["growth", "#score-growth-bar", "#score-growth-value"],
     ["competition", "#score-competition-bar", "#score-competition-value"],
-    ["margin", "#score-margin-bar", "#score-margin-value"]
+    ["margin", "#score-margin-bar", "#score-margin-value"],
+    ["differentiation", "#score-differentiation-bar", "#score-differentiation-value"],
+    ["supply", "#score-supply-bar", "#score-supply-value"],
+    ["timing", "#score-timing-bar", "#score-timing-value"]
   ];
 
   scoreFields.forEach(([key, barSelector, valueSelector]) => {
@@ -315,6 +320,41 @@ function renderRisks(risks = []) {
   });
 }
 
+function renderEvidenceChain(stages = {}) {
+  const container = document.querySelector("#evidence-chain");
+  if (!container) return;
+  container.replaceChildren();
+  const entries = Object.entries(stages);
+  if (!entries.length) {
+    const empty = document.createElement("p");
+    empty.className = "evidence-chain-empty";
+    empty.textContent = "演示数据未包含实时证据链。";
+    container.append(empty);
+    return;
+  }
+  const labels = {
+    category: "类目节点与榜单",
+    marketReport: "类目市场快照",
+    trend: "24 个月销量趋势",
+    competitorPool: "5 关键词竞品池",
+    competitors: "真实竞品筛选",
+    supplyChain: "1688 供应链",
+    patent: "专利风险初判"
+  };
+  for (const [key, stage] of entries) {
+    const row = document.createElement("div");
+    row.className = `evidence-chain-row ${stage.status || "missing"}`;
+    const status = document.createElement("b");
+    status.textContent = stage.status === "complete" ? "完成" : stage.status === "running" ? "进行中" : stage.status === "blocked" ? "阻断" : "缺失";
+    const name = document.createElement("strong");
+    name.textContent = labels[key] || key;
+    const detail = document.createElement("span");
+    detail.textContent = `${stage.source || "Sorftime"} · ${stage.detail || "无说明"}`;
+    row.append(status, name, detail);
+    container.append(row);
+  }
+}
+
 function updateResult(result, isDemo) {
   state.result = result;
   demoBanner.classList.toggle("is-hidden", !isDemo);
@@ -326,8 +366,12 @@ function updateResult(result, isDemo) {
   document.querySelector("#decision-tag").textContent = noGo ? "停止在数据边界" : "可进入下一步验证";
   document.querySelector("#decision-tag").classList.toggle("is-no-go", noGo);
   document.querySelector("#decision-summary").textContent = result.summary;
-  document.querySelector("#confidence-value").textContent = result.confidence ?? "—";
-  document.querySelector("#confidence-ring").style.background = `conic-gradient(${noGo ? "#c47a70" : "#6eb394"} 0 ${result.confidence || 0}%, #e6eee9 ${result.confidence || 0}% 100%)`;
+  const confidence = normalizeConfidence(result.confidence);
+  document.querySelector("#confidence-value").textContent = confidence == null ? "—" : confidence;
+  document.querySelector("#confidence-ring").style.background = `conic-gradient(${noGo ? "#c47a70" : "#6eb394"} 0 ${confidence || 0}%, #e6eee9 ${confidence || 0}% 100%)`;
+  const coverage = normalizeConfidence(result.evidenceCoverage);
+  const coverageElement = document.querySelector("#evidence-coverage");
+  if (coverageElement) coverageElement.textContent = `证据覆盖率：${coverage == null ? "—" : `${coverage}%`}`;
   document.querySelector("#asin-value").textContent = result.asin || "未生成";
   document.querySelector("#asin-source").textContent = result.asin ? (isDemo ? "DEMO / NOT FOR DECISION" : "SORFTIME / DATA") : "NO DATA / STOPPED";
   document.querySelector("#product-title").textContent = result.title || "数据源未返回产品名称";
@@ -345,6 +389,7 @@ function updateResult(result, isDemo) {
   document.querySelector("#evidence-budget").textContent = result.budget;
   document.querySelector("#evidence-budget-value").textContent = result.budgetValue;
   document.querySelector("#provenance-text").textContent = result.provenance;
+  renderEvidenceChain(result.stages);
   renderScoreMatrix(result.scores);
   renderRisks(result.risks);
   setActiveTab("evidence");
@@ -360,6 +405,13 @@ function updateResult(result, isDemo) {
       ? '<span aria-hidden="true">⌁</span> NO-GO 不可确认'
       : '<span aria-hidden="true">✓</span> 确认第 01 步结果';
   setView("result");
+}
+
+function normalizeConfidence(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return null;
+  const percent = number >= 0 && number <= 1 ? number * 100 : number;
+  return Math.round(Math.max(0, Math.min(100, percent)));
 }
 
 function formatNumber(value) {
@@ -443,7 +495,7 @@ function chooseCandidate(products) {
 
 function normalizeScores(scores) {
   if (!scores || typeof scores !== "object") return {};
-  return ["market", "growth", "competition", "margin"].reduce((normalized, key) => {
+  return ["market", "growth", "competition", "margin", "differentiation", "supply", "timing"].reduce((normalized, key) => {
     const score = Number(scores[key]);
     if (Number.isFinite(score) && score >= 0 && score <= 5) normalized[key] = score;
     return normalized;
@@ -515,38 +567,86 @@ function buildRuleBasedJudgment(inputs, candidate, products) {
   };
 }
 
+function buildStrictBaseJudgment(inputs, evidence) {
+  const candidate = evidence.candidate || {};
+  const metrics = evidence.metrics || {};
+  const blocking = [
+    ...(evidence.blockingStages || []).map((source) => `证据阶段未完成：${source}`),
+    ...(evidence.hardRedlines || [])
+  ];
+  const risks = blocking.map((detail) => ({ level: "H", title: "一票否决或证据缺口", detail }));
+  if (!candidate.asin) {
+    risks.unshift({ level: "H", title: "没有可核验 ASIN", detail: "Sorftime 未返回可用于决策的 ASIN，已停止输出选品结论。" });
+  }
+  const marketSales = Number(metrics.marketSales);
+  const yoy = Number(metrics.yoy);
+  return {
+    ...candidate,
+    sales: candidate.sales,
+    price: candidate.price,
+    margin: candidate.grossMargin,
+    reviews: candidate.reviews,
+    decision: evidence.gateDecision === "GO" ? "GO" : "NO-GO",
+    confidence: 0,
+    modelConfidence: null,
+    evidenceCoverage: evidence.evidenceCoverage || 0,
+    summary: evidence.gateDecision === "GO"
+      ? `7 个证据阶段均已完成，类目月销量 ${formatNumber(marketSales)}，证据覆盖率 ${evidence.evidenceCoverage}%。`
+      : `严格校验未放行：${blocking.slice(0, 2).join("；") || "关键证据不足"}。证据覆盖率 ${evidence.evidenceCoverage || 0}%，不得把该结果当作 GO。`,
+    market: marketSales > 0
+      ? `类目市场快照月销量 ${formatNumber(marketSales)}；同比 ${Number.isFinite(yoy) ? `${yoy.toFixed(1)}%` : "不可用"}，数据来自 CategoryProductsReport / CategoryTrend。`
+      : "缺少可核验的类目月销量。",
+    marketValue: marketSales > 0 ? `${formatNumber(marketSales)} / 月` : "不可用",
+    competition: `竞品池 ${metrics.poolSize || 0} 个去重 ASIN，真实竞品 ${metrics.competitorCount || 0} 个；Top 3 品牌集中度 ${metrics.topBrandShare == null ? "不可用" : `${metrics.topBrandShare.toFixed(1)}%`}。`,
+    competitionValue: metrics.competitorCount >= 10 ? `${metrics.competitorCount} 个` : "不足",
+    budget: "首单全费用资金需求未取得可核验的采购报价、MOQ 和交期，未进行汇率或成本臆测。",
+    budgetValue: "待核验",
+    scores: normalizeScores(evidence.scores),
+    risks: risks.slice(0, 3),
+    provenance: `数据来源：Sorftime · Amazon US · 01 步证据链 · 更新时间 ${new Date(evidence.timeAnchor).toLocaleString("zh-CN")}`
+  };
+}
+
 async function runLiveAnalysis(inputs) {
-  const sourcePayload = await postLocalJson("/api/sorftime/category", {
+  const evidence = await postLocalJson("/api/sorftime/selection", {
     endpoint: inputs.sourceEndpoint,
     accountSK: sourceKeyInput.value.trim(),
     category: inputs.category,
     categoryType: inputs.categoryType,
-    nodeId: inputs.nodeId
+    nodeId: inputs.nodeId,
+    sellerType: inputs.sellerType,
+    budget: inputs.budget,
+    currency: inputs.currency
   });
-  const code = Number(extractCode(sourcePayload));
-  if (code !== 0) {
-    throw new Error(sourcePayload?.Message || sourcePayload?.message || `Sorftime 返回 Code=${code}。`);
-  }
-  const products = findProducts(extractData(sourcePayload));
-  const candidate = chooseCandidate(products);
-  const baseJudgment = buildRuleBasedJudgment(inputs, candidate, products);
+  const candidate = evidence.candidate || {};
+  const baseJudgment = buildStrictBaseJudgment(inputs, evidence);
   if (!inputs.modelEndpoint || !modelKeyInput.value.trim()) {
     return {
-      ...candidate,
       ...baseJudgment,
       decision: "NO-GO",
       confidence: 0,
-      summary: "已取得 Sorftime 候选数据，但 AI 模型配置不完整，当前只能展示规则初筛，不能确认进入下一步。",
+      summary: "Sorftime 证据链已取得，但 AI 模型配置不完整，当前只展示校验结果，不能确认进入下一步。",
       risks: [
-        { level: "H", title: "AI 模型配置不完整", detail: "请填写 API 地址和 API Key 后重新分析。" },
+        { level: "H", title: "AI 模型配置不完整", detail: "请填写模型名称、API 地址和 API Key 后重新分析。" },
         ...baseJudgment.risks
-      ].slice(0, 3),
-      provenance: "数据来源：Sorftime · Amazon US · 规则初筛 · AI 未调用"
+      ].slice(0, 3)
     };
   }
-  let judgment;
+  let judgment = {};
   let modelFailure = "";
   try {
+    const modelEvidence = {
+      inputs,
+      nodeId: evidence.nodeId,
+      timeAnchor: evidence.timeAnchor,
+      stages: evidence.stages,
+      metrics: evidence.metrics,
+      candidate,
+      competitors: (evidence.competitors || []).slice(0, 20),
+      hardRedlines: evidence.hardRedlines,
+      blockingStages: evidence.blockingStages,
+      gateDecision: evidence.gateDecision
+    };
     const modelResponse = await postLocalJson("/api/model", {
       endpoint: inputs.modelEndpoint,
       apiKey: modelKeyInput.value.trim(),
@@ -555,39 +655,47 @@ async function runLiveAnalysis(inputs) {
       messages: [
         {
           role: "system",
-          content: "你是 Amazon US 选品决策助手。只能使用提供的 Sorftime 数据和用户输入。数据缺失、冲突或不符合逻辑时必须输出 NO-GO，不得编造 ASIN 或指标。请只返回 JSON，字段为 decision, confidence, summary, market, marketValue, competition, competitionValue, budget, budgetValue, scores, risks。scores 必须是 market/growth/competition/margin 四个 0-5 数字，缺数据就省略对应字段；risks 是最多 3 个 {level,title,detail}，没有依据就不要编造。"
+          content: "你是 Amazon US 第 01 步选品决策助手。只能解释给出的 Sorftime 证据，不能补造数据、ASIN、利润、专利或供应链结论。先尊重 gateDecision：它是 NO-GO 时必须输出 NO-GO。confidence 可以是 0-1 或 0-100；前端会归一化。只返回 JSON：decision, confidence, summary, market, marketValue, competition, competitionValue, budget, budgetValue, risks。不要覆盖候选 ASIN，也不要把 Sorftime 毛利率称为全费用净利率。"
         },
-        {
-          role: "user",
-          content: JSON.stringify({ inputs, candidate, source: sourcePayload })
-        }
+        { role: "user", content: JSON.stringify(modelEvidence) }
       ]
     });
     judgment = parseDecisionJson(modelResponse.text);
   } catch (error) {
     modelFailure = error instanceof Error ? error.message : String(error);
-    judgment = {
-      ...baseJudgment,
-      decision: "NO-GO",
-      confidence: 0,
-      summary: `Sorftime 候选数据已取得，但 AI 模型调用未完成：${modelFailure}`,
-      risks: [
-        { level: "H", title: "AI 模型调用失败", detail: modelFailure },
-        ...baseJudgment.risks
-      ].slice(0, 3)
-    };
   }
-  const decision = modelFailure ? "NO-GO" : judgment.decision === "GO" ? "GO" : "NO-GO";
+  const modelConfidence = normalizeConfidence(judgment.confidence);
+  const decision = modelFailure || evidence.gateDecision !== "GO" || judgment.decision !== "GO" ? "NO-GO" : "GO";
   return {
-    ...candidate,
+    ...baseJudgment,
     ...judgment,
+    asin: candidate.asin,
+    title: candidate.title,
+    brand: candidate.brand,
+    seller: candidate.seller,
+    updated: candidate.onlineDate || evidence.timeAnchor,
+    sales: candidate.sales,
+    price: candidate.price,
+    margin: candidate.grossMargin,
+    reviews: candidate.reviews,
     decision,
-    confidence: Number(judgment.confidence) || 0,
-    scores: normalizeScores(judgment.scores),
-    risks: normalizeRisks(judgment.risks),
+    confidence: modelConfidence ?? 0,
+    modelConfidence,
+    evidenceCoverage: baseJudgment.evidenceCoverage,
+    scores: normalizeScores(evidence.scores),
+    risks: normalizeRisks([
+      ...(modelFailure ? [{ level: "H", title: "AI 模型调用失败", detail: modelFailure }] : []),
+      ...(judgment.risks || []),
+      ...baseJudgment.risks
+    ]).slice(0, 3),
+    summary: modelFailure
+      ? `证据链已取得，但 AI 模型调用失败：${modelFailure}。严格校验仍保持 NO-GO。`
+      : decision === "GO"
+        ? String(judgment.summary || baseJudgment.summary)
+        : baseJudgment.summary,
     provenance: modelFailure
-      ? "数据来源：Sorftime · Amazon US · 规则初筛 · AI 调用失败"
-      : "数据来源：Sorftime · Amazon US · AI API"
+      ? `${baseJudgment.provenance} · AI 调用失败`
+      : `${baseJudgment.provenance} · AI 解释已调用`
   };
 }
 
@@ -643,15 +751,15 @@ async function startAnalysis() {
   updateProgress(progressIndex);
   window.clearInterval(state.progressTimer);
   state.progressTimer = window.setInterval(() => {
-    progressIndex = Math.min(progressIndex + 1, 3);
+    progressIndex = Math.min(progressIndex + 1, progressSteps.length - 1);
     updateProgress(progressIndex);
-  }, 820);
+  }, 1450);
 
   try {
     const inputs = collectInputs();
     const isDemo = state.sourceMode === "demo";
     const result = isDemo ? await runDemoAnalysis(inputs) : await runLiveAnalysis(inputs);
-    updateProgress(3);
+    updateProgress(progressSteps.length - 1);
     updateResult(result, isDemo);
   } catch (error) {
     if (error.reason && error.reason !== "data" && error.reason !== "rate") showSourceFailure(error);
